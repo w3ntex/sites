@@ -336,6 +336,14 @@ export function mockFetch(base = '', { failSources = [] } = {}) {
         redgifsRetried = true;
         return json({ error: { code: 'WrongSender', message: 'This token belongs to a different device, please request a new one.', status: 401 } }, 401);
       }
+      // A creator's posts (2.8): /v2/users/<name>/search, newest first.
+      const creator = /^\/v2\/users\/([^/]+)\/search$/.exec(url.pathname);
+      if (creator) {
+        if (creator[1] === 'nobody') return json({ error: { code: 'UserNotFound', message: 'User not found' } }, 404);
+        const data = redgifsJSON(40, base, page, '');
+        for (const g of data.gifs) g.userName = creator[1];
+        return json(data);
+      }
       // The search words must be sent as `query` (RedGIFs ignores `search_text`).
       if (!url.searchParams.get('query')) return json({ page, pages: 1, total: 0, gifs: [] });
       return json(redgifsJSON(40, base, page, url.searchParams.get('query')));

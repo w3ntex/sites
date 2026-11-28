@@ -12,7 +12,23 @@ export const REDGIFS_TOKEN_URL = 'https://api.redgifs.com/v2/auth/temporary';
 // words): the search is `query`. Orders accepted: top, top7, top28, latest, score, trending.
 export const REDGIFS_ORDERS = { relevance: 'score', views: 'top', rating: 'top28', newest: 'latest' };
 
+/** "@name" → the RedGIFs creator "name" (letters, digits, dots, dashes, underscores); otherwise null. */
+export function redgifsUserOf(q) {
+  const m = /^@([\w.-]{2,40})$/.exec(String(q || '').trim());
+  return m ? m[1] : null;
+}
+
+/** A creator's own posts, newest first (2.8: followed creators). */
+export function redgifsUserUrl({ user, page = 1, sort = 'newest', media = 'all' }) {
+  const p = new URLSearchParams({ order: sort === 'views' ? 'top' : sort === 'rating' ? 'top28' : 'latest', count: '40', page: String(page) });
+  if (media === 'image') p.set('type', 'i');
+  else if (media === 'gif' || media === 'video') p.set('type', 'g');
+  return `https://api.redgifs.com/v2/users/${encodeURIComponent(user.toLowerCase())}/search?${p}`;
+}
+
 export function redgifsSearchUrl({ q, page = 1, sort = 'relevance', media = 'all', scope = '' }) {
+  const user = redgifsUserOf(q);
+  if (user) return redgifsUserUrl({ user, page, sort, media });
   const p = new URLSearchParams({ query: q, order: REDGIFS_ORDERS[sort] || 'score', count: '80', page: String(page) });
   if (scope === 'hentai') p.set('tags', 'Hentai');
   if (media === 'image') p.set('type', 'i');
@@ -36,7 +52,12 @@ export function relayBase(input) {
 
 export function redgifsRelayUrl(base, p) {
   const b = relayBase(base);
-  return b ? `${b}/api/redgifs?${new URL(redgifsSearchUrl(p)).searchParams}` : '';
+  if (!b) return '';
+  const params = new URL(redgifsSearchUrl(p)).searchParams;
+  // A creator (relay version 2): same parameters plus user=.
+  const user = redgifsUserOf(p.q);
+  if (user) params.set('user', user.toLowerCase());
+  return `${b}/api/redgifs?${params}`;
 }
 
 export function parseRedGifs(data) {

@@ -3,8 +3,14 @@ import { Icon } from './icons.js';
 import { Group, Row, Switch, Sheet, SourceBadge, Spinner, cx } from './common.js';
 import { PinSetupSheet } from './lock.js';
 import { state, notify, updateSettings, openSheet, closeSheet, toast, lockEnabled, lockNow, switchTab } from '../state.js';
-import { SOURCES, LOCK_DELAYS, INSTALL_ICONS, APP_VERSION, LAYOUTS, MODES, modeOf, modeSources } from '../config.js';
-import { clearRecent, disableSources, enableSource } from '../search.js';
+import { SOURCES, LOCK_DELAYS, INSTALL_ICONS, APP_VERSION, LAYOUTS, MODES, SLIDE_DELAYS, modeOf, modeSources } from '../config.js';
+import { clearRecent, disableSources, enableSource, setHideSeen } from '../search.js';
+import { followsOf } from '../follows.js';
+import { BackupSheet } from './backup.js';
+import { backupInfo, sinceLabel } from '../lib/backup.js';
+import { pushSupported, pushUnavailable, enablePush, disablePush, testPush } from '../lib/push.js';
+import { askOrientation } from '../lib/panic.js';
+import { formatBytes } from '../lib/offline.js';
 import { switchMode } from './search-tab.js';
 import { RelaySheet } from './relay.js';
 import { SpotifySheet, MixRow, BoostRow } from './music.js';
@@ -147,6 +153,51 @@ async function exportBackup() {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
+/** Réglages → Sécurité → Geste panique (2.8). */
+function PanicSheet() {
+  const s = state.settings;
+  const setFlip = async on => {
+    if (!on) { updateSettings({ panicFlip: false }); return; }
+    const ok = await askOrientation();
+    if (ok) { updateSettings({ panicFlip: true }); toast("Retourne l'iPhone écran vers le bas : SearchX se verrouille"); }
+    else toast("iOS refuse l'accès au mouvement : Réglages → Safari → Mouvement et orientation.");
+  };
+  return html`<${Sheet} title="Geste panique" onClose=${closeSheet}>${close => html`
+    <p class="sheet-text">Un geste et SearchX se <b>verrouille tout de suite</b> : le son est coupé, le lecteur et les menus se ferment${s.facade ? ', la calculatrice apparaît' : ''}.</p>
+    <div class="options">
+      <div class="option static"><${Icon} name="hand" size=${20} /><span class="grow">Toucher avec trois doigts<small>N'importe où sur l'écran</small></span>
+        <${Switch} checked=${Boolean(s.panic3)} onChange=${v => updateSettings({ panic3: v })} label="Trois doigts" /></div>
+      <div class="option static"><${Icon} name="phone" size=${20} /><span class="grow">Retourner l'iPhone<small>Écran contre la table, un court instant</small></span>
+        <${Switch} checked=${Boolean(s.panicFlip)} onChange=${setFlip} label="Retourner" /></div>
+    </div>
+    <p class="sheet-hint">Pour retourner l'iPhone, iOS demande l'accès au mouvement une fois (et parfois à l'ouverture suivante).</p>`}<//>`;
+}
+
+/** Réglages → Notifications (2.8). */
+function NotifyGroup() {
+  const s = state.settings;
+  const [busy, setBusy] = useState(false);
+  const why = pushUnavailable();
+  const n = followsOf('porn').length + followsOf('hentai').length;
+  const toggle = async on => {
+    setBusy(true);
+    try {
+      if (on) { await enablePush(); toast('Notifications activées'); } else { await disablePush(); toast('Notifications désactivées'); }
+    } catch (e) {
+      toast(e.message || 'Impossible pour le moment.');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return html`<${Group} title="Notifications" footer=${why || "Le serveur SearchX vérifie tes abonnements tous les quarts d'heure et t'envoie une notification neutre (« 3 nouveautés »), jamais le contenu : elle s'affiche sur l'écran verrouillé. Il garde pour ça la liste de ce que tu suis."}>
+    <${Row} icon="bell" iconColor="#ff9f0a" title="Nouveautés des abonnements" subtitle=${n ? `${n} abonnement${n > 1 ? 's' : ''} suivi${n > 1 ? 's' : ''}` : 'Aucun abonnement pour le moment'}
+      right=${busy ? html`<${Spinner} />` : html`<${Switch} checked=${Boolean(s.push)} disabled=${!pushSupported() && !s.push} onChange=${toggle} label="Notifications" />`} />
+    ${s.push && html`<${Row} icon="zap" iconColor="#ff9f0a" title="Envoyer une notification de test" onClick=${async () => {
+      try { await testPush(); toast('Envoyée : elle arrive dans quelques secondes'); } catch (e) { toast(e.message); }
+    }} />`}
+  <//>`;
+}
+
 /** Réglages → Musique: Spotify remote, island, music during videos. */
 function MusicGroup() {
   const m = useMusic();
@@ -241,7 +292,9 @@ export function SettingsTab() {
           Le filtre anti-mineurs reste actif partout, plus strict pour le hentai et X.</p>
       </div>
 
-      <${Group} title="Sécurité" footer=${bioOK
+      <${Group} title="Sécurité" footer=${s.facade
+          ? "Façade : tape ton code puis « = ». Face ID : appui long sur « = » puis lâche. Code oublié : appui long sur l'écran de calcul, puis « Impossible d'entrer ? »."
+          : bioOK
           ? "Face ID se lance tout seul à l'ouverture et à chaque retour dans l'app. iOS affiche alors sa fenêtre « Se connecter » : un seul bouton à toucher, puis Face ID. Si Face ID échoue, iOS propose le code de ton iPhone."
           : "Face ID n'est pas disponible dans ce navigateur : installe l'app sur l'écran d'accueil depuis Safari pour l'utiliser."}>
         <${Row} icon="faceid" iconColor="#30a46c" title="Face ID à l'ouverture"
@@ -252,11 +305,22 @@ export function SettingsTab() {
           onClick=${renewBio} />`}
         <${Row} icon="lock" iconColor="#e5484d" title="Code SearchX" subtitle=${s.bioId ? 'Code à 4 chiffres en plus de Face ID' : 'Code à 4 chiffres'}
           right=${html`<${Switch} checked=${Boolean(s.pinHash)} onChange=${setPinEnabled} label="Code" />`} />
+        ${s.pinHash && !state.decoy && html`<${Row} icon="users" iconColor="#6e56cf" title="Code leurre" subtitle="Un 2e code qui ouvre SearchX vide : sans favoris, historique ni abonnements"
+          right=${html`<${Switch} checked=${Boolean(s.decoyHash)} onChange=${on => {
+            if (on) openSheet('custom', { render: () => html`<${PinSetupSheet} target="decoy" />` });
+            else { updateSettings({ decoyHash: null, decoySalt: null }); toast('Code leurre désactivé'); }
+          }} label="Code leurre" />`} />`}
+        ${lockEnabled() && !state.decoy && html`<${Row} icon="calc" iconColor="#ff9f0a" title="Façade Calculatrice"
+          subtitle=${s.pinHash ? 'SearchX s’ouvre sur une vraie calculatrice : ton code puis « = » pour entrer' : 'Une vraie calculatrice ; appui long sur « = » pour Face ID'}
+          right=${html`<${Switch} checked=${Boolean(s.facade)} onChange=${v => { updateSettings({ facade: v }); document.documentElement.classList.toggle('sx-calc', v); if (v) toast(s.installIcon === 'calc' ? 'Façade active' : 'Façade active · choisis aussi l’icône Calculatrice plus bas'); }} label="Façade" />`} />`}
         ${lockEnabled() && html`<${Row} icon="timer" iconColor="#8e4ec6" title="Verrouiller" chevron
           right=${(LOCK_DELAYS.find(d => d[0] === s.lockDelay) || LOCK_DELAYS[0])[1]}
           onClick=${() => openSheet('options', { title: 'Verrouiller', key: 'lock', options: LOCK_DELAYS, value: s.lockDelay, onPick: v => updateSettings({ lockDelay: v }) })} />`}
         <${Row} icon="eye" iconColor="#3e63dd" title="Masquer dans les apps récentes" subtitle="Écran noir dès que tu quittes l'app"
           right=${html`<${Switch} checked=${s.blur} onChange=${v => updateSettings({ blur: v })} label="Masquer" />`} />
+        ${lockEnabled() && html`<${Row} icon="alert" iconColor="#e5484d" title="Geste panique" chevron
+          right=${s.panic3 && s.panicFlip ? '2 gestes' : s.panic3 ? 'Trois doigts' : s.panicFlip ? 'Retourner' : 'Désactivé'}
+          onClick=${() => openSheet('custom', { render: () => html`<${PanicSheet} />` })} />`}
         ${lockEnabled() && html`<${Row} icon="lock" iconColor="#6f6e77" title="Verrouiller maintenant" onClick=${lockNow} />`}
       <//>
 
@@ -266,6 +330,8 @@ export function SettingsTab() {
           onClick=${() => openSheet('options', { title: 'Disposition', key: 'layout', options: LAYOUTS, value: s.layout, onPick: v => updateSettings({ layout: v }) })} />
         <${Row} icon="film" iconColor="#e93d82" title="Aperçus animés des GIFs" subtitle="Les GIFs bougent dans la grille (utilise plus de données)"
           right=${html`<${Switch} checked=${s.previews} onChange=${v => updateSettings({ previews: v })} label="Aperçus" />`} />
+        <${Row} icon="eye" iconColor="#6f6e77" title="Flouter les miniatures" subtitle="Floues jusqu'à ce que tu les touches (transports, bureau…)"
+          right=${html`<${Switch} checked=${Boolean(s.blurThumbs)} onChange=${v => updateSettings({ blurThumbs: v })} label="Flouter" />`} />
       <//>
 
       <${Group} title="Icône et nom sur l'écran d'accueil" footer="Choisis avant d'ajouter SearchX à l'écran d'accueil. Pour changer une icône déjà installée : supprime-la puis ré-ajoute depuis Safari (exporte d'abord tes favoris).">
@@ -297,17 +363,39 @@ export function SettingsTab() {
           right=${html`<${Switch} checked=${s.autoplayVideos} onChange=${v => updateSettings({ autoplayVideos: v })} label="Autoplay vidéos" />`} />
         <${Row} icon="play" iconColor="#e93d82" title="Lecture automatique des GIFs" right=${html`<${Switch} checked=${s.autoplayGifs} onChange=${v => updateSettings({ autoplayGifs: v })} label="Autoplay" />`} />
         <${Row} icon="mute" iconColor="#6f6e77" title="GIFs sans le son" right=${html`<${Switch} checked=${s.muteGifs} onChange=${v => updateSettings({ muteGifs: v })} label="Muet" />`} />
+        <${Row} icon="autoNext" iconColor="#30a46c" title="Enchaîner automatiquement" subtitle="La suite démarre à la fin d'une vidéo, ou après quelques tours d'un GIF"
+          right=${html`<${Switch} checked=${Boolean(s.autoNext)} onChange=${v => updateSettings({ autoNext: v })} label="Enchaîner" />`} />
+        <${Row} icon="slides" iconColor="#3e63dd" title="Diaporama" subtitle="Bouton ▶︎ en haut du lecteur" chevron
+          right=${(SLIDE_DELAYS.find(d => d[0] === s.slideSec) || SLIDE_DELAYS[1])[1]}
+          onClick=${() => openSheet('options', { title: 'Une image toutes les…', key: 'slides', options: SLIDE_DELAYS, value: s.slideSec, onPick: v => updateSettings({ slideSec: v }) })} />
         <${Row} icon="hand" iconColor="#0091ff" title="Retour haptique" right=${html`<${Switch} checked=${s.haptics} onChange=${v => updateSettings({ haptics: v })} label="Haptique" />`} />
       <//>
 
       <${MusicGroup} />
 
+      ${!state.decoy && html`<${NotifyGroup} />`}
+
       <${Group} title="Recherche">
         <${Row} icon="sliders" iconColor="#3e63dd" title="Filtres par défaut" chevron onClick=${() => openSheet('filters', { target: 'default' })} />
+        <${Row} icon="eyeOff" iconColor="#6f6e77" title="Masquer les déjà vus" subtitle="Ce que tu as déjà ouvert ne revient pas dans les résultats"
+          right=${html`<${Switch} checked=${Boolean(s.hideSeen)} onChange=${v => { setHideSeen(v); updateSettings({ hideSeen: v }); }} label="Déjà vus" />`} />
+        <${Row} icon="ban" iconColor="#e5484d" title="Contenu masqué" chevron
+          subtitle="Mots exclus partout, créateurs et résultats masqués"
+          right=${String(state.blocked.words.length + state.blocked.creators.length + state.blocked.items.length || 'Rien')}
+          onClick=${() => openSheet('hidden')} />
+        <${Row} icon="feed" iconColor="#ff9f0a" title="Abonnements" chevron
+          right=${String(followsOf(mode).length || 'Aucun')} onClick=${() => openSheet('follows')} />
         <${Row} icon="clock" iconColor="#6f6e77" title="Effacer les recherches récentes" onClick=${() => { clearRecent({ all: true }); toast('Recherches récentes effacées'); }} />
       <//>
 
-      <${Group} title="Données" footer="Tout est stocké uniquement sur ce téléphone. Exporte une sauvegarde avant de réinstaller l'app.">
+      <${Group} title="Données" footer="Tout est stocké sur ce téléphone. Avant de réinstaller l'app ou de changer son icône : la sauvegarde en ligne (chiffrée) ou l'export d'un fichier te permettent de tout retrouver.">
+        ${!state.decoy && html`<${Row} icon="cloud" iconColor="#30a46c" title="Sauvegarde en ligne" chevron
+          subtitle="Chiffrée sur l'iPhone, gardée sur ton serveur : retrouve tout avec un code"
+          right=${backupInfo() ? sinceLabel(backupInfo().at) : 'Désactivée'}
+          onClick=${() => openSheet('custom', { render: () => html`<${BackupSheet} />` })} />`}
+        <${Row} icon="offline" iconColor="#0091ff" title="Fichiers hors ligne" chevron
+          right=${state.offline.length ? formatBytes(state.offline.reduce((n, o) => n + (o.size || 0), 0)) : 'Aucun'}
+          onClick=${() => { state.libSegment = 'offline'; switchTab('library'); }} />
         <${Row} icon="upload" iconColor="#0091ff" title="Exporter une sauvegarde" onClick=${exportBackup} />
         <${Row} icon="download" iconColor="#0091ff" title="Importer une sauvegarde" onClick=${() => fileRef.current?.click()} />
         <input ref=${fileRef} type="file" accept="application/json,.json" hidden onChange=${onImport} />

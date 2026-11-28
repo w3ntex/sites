@@ -151,11 +151,18 @@ function withCursor(path, cursor) {
   return cursor ? `${path}${path.includes('?') ? '&' : '?'}cursor=${encodeURIComponent(cursor)}` : path;
 }
 
-export async function search({ q, page, cursor = '' }) {
+/** X's search syntax for words left out: -word, -"two words". */
+export function withExclusions(q, not = []) {
+  const minus = not.map(w => (/\s/.test(w) ? `-"${w.replace(/"/g, '')}"` : `-${w}`));
+  return [String(q || '').trim(), ...minus].filter(Boolean).join(' ');
+}
+
+export async function search({ q, page, cursor = '', not = [] }) {
   if (page > 1 && !cursor) return { items: [], more: false };
   const account = accountOf(q);
-  const html = account ? `/${encodeURIComponent(account)}/media` : `/search?${new URLSearchParams({ f: 'media', q })}`;
-  const rss = account ? `${html}/rss` : `/search/rss?${new URLSearchParams({ f: 'media', q })}`;
+  const words = account ? q : withExclusions(q, not);
+  const html = account ? `/${encodeURIComponent(account)}/media` : `/search?${new URLSearchParams({ f: 'media', q: words })}`;
+  const rss = account ? `${html}/rss` : `/search/rss?${new URLSearchParams({ f: 'media', q: words })}`;
   // Past the first page an empty answer is the end of the timeline, not an unknown account.
   const got = await nitter(withCursor(rss, cursor), isRss, { emptyOn404: !account || page > 1 });
   const { items, profile } = parseNitterRss(got.text);
@@ -199,6 +206,25 @@ export async function searchUsers(q) {
   if (text.length < 2) return [];
   const { text: html } = await nitter(`/search?${new URLSearchParams({ f: 'users', q: text })}`, t => /class="timeline/.test(t) || /No items found/i.test(t), { emptyOn404: true });
   return parseNitterUsers(html).slice(0, 12);
+}
+
+/**
+ * Does a post still exist (2.8, Favoris → Vérifier)? true / false; throws when no mirror gives a clear
+ * answer. Nitter answers 404 (or "Tweet not found") for a deleted post.
+ */
+export async function postExists(user, id) {
+  if (!/^[A-Za-z0-9_]{1,15}$/.test(user || '') || !/^\d{5,25}$/.test(id || '')) throw new UpstreamError('http', 400, 'Lien de publication invalide.');
+  const order = preferred ? [preferred, ...NITTER_INSTANCES.filter(h => h !== preferred)] : NITTER_INSTANCES;
+  for (const host of order) {
+    try {
+      const { text } = await upstream(`https://${host}/${user}/status/${id}`, { as: 'page', ua: DESKTOP_UA, timeout: 9000 });
+      if (/class="main-tweet"|class="timeline-item/.test(text)) { preferred = host; return true; }
+      if (/Tweet not found|tweet is unavailable|Tweet unavailable/i.test(text)) { preferred = host; return false; }
+    } catch (e) {
+      if (e instanceof UpstreamError && e.status === 404) { preferred = host; return false; }
+    }
+  }
+  throw new UpstreamError('blocked', 0, 'Aucun miroir de X ne répond.');
 }
 
 /** Direct file of a video post (for /api/xvideo). */

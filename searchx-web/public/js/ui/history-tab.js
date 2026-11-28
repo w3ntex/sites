@@ -1,9 +1,10 @@
 import { html, useState } from '../../vendor/preact-htm.mjs';
 import { Icon } from './icons.js';
-import { EmptyState, Thumb, SwipeRow, SourceBadge } from './common.js';
+import { EmptyState, Thumb, SwipeRow, SourceBadge, SelectBar, cx } from './common.js';
+import { BlurHint, revealThen } from './grid.js';
 import { openViewer } from './viewer.js';
-import { state, openSheet } from '../state.js';
-import { deleteHistory, clearHistory, clearHistorySince, historyOf } from '../library.js';
+import { state, openSheet, toast } from '../state.js';
+import { deleteHistory, deleteHistoryMany, clearHistory, clearHistorySince, historyOf, addFavorites } from '../library.js';
 import { modeOf, MODES } from '../config.js';
 import { FilterField } from './library-tab.js';
 import { haptic } from '../lib/haptics.js';
@@ -14,6 +15,7 @@ const CLEAR_OPTIONS = [['hour', 'La dernière heure'], ['day', "Aujourd'hui"], [
 
 export function HistoryTab() {
   const [q, setQ] = useState('');
+  const [selected, setSelected] = useState(null); // multi-select (2.8): a Set of history entries
   const query = q.trim().toLowerCase();
   const mode = modeOf(state.settings);
   const mine = historyOf(mode); // the other mode's history stays out of sight
@@ -44,7 +46,10 @@ export function HistoryTab() {
     <header class="topbar plain">
       <div class="title-row">
         <h1 class="page-title" data-jp="履歴">Historique</h1>
-        ${mine.length ? html`<button type="button" class="text-btn danger" onClick=${() => { haptic(); confirmClear(); }}>Effacer</button>` : null}
+        <div class="title-actions">
+          ${mine.length ? html`<button type="button" class="text-btn" onClick=${() => { haptic(); setSelected(selected ? null : new Set()); }}>${selected ? 'OK' : 'Sélectionner'}</button>` : null}
+          ${mine.length && !selected ? html`<button type="button" class="text-btn danger" onClick=${() => { haptic(); confirmClear(); }}>Effacer</button>` : null}
+        </div>
       </div>
       ${mine.length ? html`<${FilterField} value=${q} onInput=${setQ} placeholder="Chercher dans l'historique" />` : null}
     </header>
@@ -55,9 +60,15 @@ export function HistoryTab() {
           <h3 class="day-title">${g.label}</h3>
           <div class="list-card">
             ${g.entries.map(e => html`<${SwipeRow} key=${e.hid} onDelete=${() => deleteHistory(e.hid)}>
-              <button type="button" class="list-btn" onClick=${() => { haptic(); openViewer(g.entries.map(x => x.item), e.item.id); }}>
+              <button type="button" class=${cx('list-btn', selected?.has(e.hid) && 'picked')} onClick=${selected ? () => {
+                haptic();
+                const n = new Set(selected);
+                if (n.has(e.hid)) n.delete(e.hid); else n.add(e.hid);
+                setSelected(n);
+              } : revealThen(e.item.id, () => { haptic(); openViewer(g.entries.map(x => x.item), e.item.id); })}>
                 <div class="list-row media-row">
-                  <span class="mr-thumb"><${Thumb} src=${e.item.thumb} fallback=${e.item.thumb2} />
+                  ${selected && html`<span class=${cx('check', selected.has(e.hid) && 'on')}>${selected.has(e.hid) && html`<${Icon} name="check" size=${14} stroke=${3} />`}</span>`}
+                  <span class="mr-thumb"><${Thumb} src=${e.item.thumb} fallback=${e.item.thumb2} /><${BlurHint} id=${e.item.id} />
                     <em>${e.item.type === 'video' ? duration(e.item.dur) : e.item.type === 'gif' ? 'GIF' : 'IMG'}</em></span>
                   <span class="list-text"><strong class="two">${e.item.title}</strong>
                     <small><${SourceBadge} src=${e.item.src} small /> ${SOURCES[e.item.src]?.name || ''} · ${time(e.at)}${e.watched ? ` · ${watched(e.watched)}` : ''}</small></span>
@@ -66,7 +77,14 @@ export function HistoryTab() {
             <//>`)}
           </div>
         </section>`)}
-      ${entries.length ? html`<p class="list-end muted"><${Icon} name="hand" size=${14} /> Glisse une ligne vers la gauche pour la supprimer.</p>` : null}
+      ${entries.length && !selected ? html`<p class="list-end muted"><${Icon} name="hand" size=${14} /> Glisse une ligne vers la gauche pour la supprimer.</p>` : null}
     </main>
+    ${selected && html`<${SelectBar} count=${selected.size} total=${entries.length}
+      onAll=${() => setSelected(selected.size === entries.length ? new Set() : new Set(entries.map(e => e.hid)))}
+      actions=${[
+        { label: 'Favoris', icon: 'heart', run: () => { const n = addFavorites(entries.filter(e => selected.has(e.hid)).map(e => e.item)); toast(n ? `${n} ajouté${n > 1 ? 's' : ''} aux favoris` : 'Déjà dans tes favoris'); setSelected(null); } },
+        { label: 'Playlist', icon: 'listPlus', run: () => openSheet('playlist', { items: entries.filter(e => selected.has(e.hid)).map(e => e.item) }) },
+        { label: 'Supprimer', icon: 'trash', danger: true, run: () => { const n = selected.size; deleteHistoryMany([...selected]); toast(`${n} élément${n > 1 ? 's' : ''} supprimé${n > 1 ? 's' : ''}`); setSelected(null); } }
+      ]} />`}
   </div>`;
 }

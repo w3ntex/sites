@@ -176,9 +176,28 @@ export function EmptyState({ icon, title, text, kaomoji = null, children }) {
   </div>`;
 }
 
-export function Toast({ toast }) {
+/** Bottom message; with an action (e.g. "Annuler"), a button that runs it and closes the message. */
+export function Toast({ toast, onDone }) {
   if (!toast) return null;
-  return html`<div class="toast" key=${toast.id} role="status">${toast.msg}</div>`;
+  if (!toast.action) return html`<div class="toast" key=${toast.id} role="status">${toast.msg}</div>`;
+  return html`<div class="toast has-action" key=${toast.id} role="status">
+    <span>${toast.msg}</span>
+    <button type="button" class="toast-btn" onClick=${() => { haptic(); toast.action.run(); onDone?.(); }}>${toast.action.label}</button>
+  </div>`;
+}
+
+/** Bar of actions for the items selected (multi-select, 2.8), above the tab bar. */
+export function SelectBar({ count, total, onAll, actions }) {
+  return html`<div class="select-bar" role="toolbar" aria-label="Sélection">
+    <button type="button" class="select-all" onClick=${() => { haptic(); onAll(); }}>
+      ${count && count === total ? 'Aucun' : 'Tout'}
+    </button>
+    <span class="select-count">${count ? `${count} sélectionné${count > 1 ? 's' : ''}` : 'Touche pour choisir'}</span>
+    <div class="select-actions">
+      ${actions.map(a => html`<button type="button" key=${a.label} class=${cx('select-act', a.danger && 'danger')} disabled=${!count}
+        aria-label=${a.label} onClick=${() => { haptic(); a.run(); }}><${Icon} name=${a.icon} size=${20} /><span>${a.label}</span></button>`)}
+    </div>
+  </div>`;
 }
 
 /** Drag-to-reorder list (handles on the right). renderItem(item, index, handleProps). */

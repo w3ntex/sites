@@ -15,7 +15,8 @@ export function slim(it) {
     url: it.url, type: it.type, media: it.media || null, full: it.full || null, embed: it.embed || null,
     h: it.h ?? null, views: it.views ?? null, likes: it.likes ?? null, rating: it.rating ?? null,
     by: (it.by || []).slice(0, 4), tags: (it.tags || []).slice(0, 12),
-    mode: itemMode(it), user: it.user || undefined, tweet: it.tweet || undefined
+    mode: itemMode(it), user: it.user || undefined, tweet: it.tweet || undefined,
+    preview: it.preview || undefined, date: it.date ?? undefined
   };
 }
 
@@ -59,6 +60,27 @@ export function toggleFavorite(item) {
   return true;
 }
 
+/** Several at once (multi-select); returns how many were added. */
+export function addFavorites(items) {
+  const have = new Set(state.favorites.map(f => f.id));
+  const now = Date.now();
+  const fresh = items.filter(it => it?.id && !have.has(it.id)).map((it, i) => ({ ...slim(it), savedAt: now - i }));
+  if (!fresh.length) return 0;
+  state.favorites = [...fresh, ...state.favorites];
+  persist('favorites');
+  notify();
+  return fresh.length;
+}
+
+export function removeFavorites(ids) {
+  const off = new Set(ids);
+  const before = state.favorites.length;
+  state.favorites = state.favorites.filter(f => !off.has(f.id));
+  persist('favorites');
+  notify();
+  return before - state.favorites.length;
+}
+
 // ---- playlists --------------------------------------------------------------------------------
 
 function uid() {
@@ -91,6 +113,20 @@ export function addToPlaylist(id, item) {
   toast(`Ajouté à « ${p.name} »`);
   notify();
   return true;
+}
+
+/** Several items at once (multi-select); returns how many were new in the playlist. */
+export function addManyToPlaylist(id, items) {
+  const p = playlistById(id);
+  if (!p) return 0;
+  const have = new Set(p.items.map(i => i.id));
+  const fresh = items.filter(it => it?.id && !have.has(it.id)).map(slim);
+  p.items = [...p.items, ...fresh];
+  state.playlists = [...state.playlists];
+  persist('playlists');
+  toast(fresh.length ? `${fresh.length} ajouté${fresh.length > 1 ? 's' : ''} à « ${p.name} »` : `Déjà dans « ${p.name} »`);
+  notify();
+  return fresh.length;
 }
 
 export function removeFromPlaylist(id, itemId) {
@@ -172,6 +208,13 @@ export function deleteHistory(hid) {
   notify();
 }
 
+export function deleteHistoryMany(hids) {
+  const off = new Set(hids);
+  state.history = state.history.filter(h => !off.has(h.hid));
+  persist('history');
+  notify();
+}
+
 /** Clears the current mode's history since `ts` (the other mode's history is kept). */
 export function clearHistorySince(ts, mode = currentMode()) {
   state.history = state.history.filter(h => h.at < ts || itemMode(h.item) !== mode);
@@ -190,10 +233,12 @@ export function clearHistory(mode = null) {
 
 export function exportData() {
   return {
-    app: 'SearchX', version: 1, exportedAt: new Date().toISOString(),
+    app: 'SearchX', version: 2, exportedAt: new Date().toISOString(),
     favorites: state.favorites, playlists: state.playlists, history: state.history, recents: state.recents,
+    xFollows: state.xFollows, follows: state.follows, pins: state.pins, blocked: state.blocked,
     filters: state.filters, defaultFilters: state.defaultFilters,
-    settings: { ...state.settings, pinHash: null, pinSalt: null, bioId: null }
+    // The codes never leave the phone (a backup must not open the app).
+    settings: { ...state.settings, pinHash: null, pinSalt: null, bioId: null, decoyHash: null, decoySalt: null, push: false }
   };
 }
 
@@ -209,12 +254,30 @@ export function importData(data) {
   const hids = new Set(state.history.map(h => h.hid));
   state.history = [...state.history, ...(data.history || []).filter(h => h && h.hid && !hids.has(h.hid))]
     .sort((a, b) => b.at - a.at).slice(0, MAX_HISTORY);
+  // 2.8: followed accounts, subscriptions, pinned searches and hidden content.
+  const xs = new Set(state.xFollows.map(f => String(f.user).toLowerCase()));
+  state.xFollows = [...state.xFollows, ...(data.xFollows || []).filter(f => f?.user && /^\w{1,15}$/.test(f.user) && !xs.has(f.user.toLowerCase()))].slice(0, 60);
+  const fk = f => `${f.src}:${String(f.key).toLowerCase()}`;
+  const fs = new Set(state.follows.map(fk));
+  state.follows = [...state.follows, ...(data.follows || []).filter(f => f?.src && f?.key && !fs.has(fk(f)))].slice(0, 200);
+  const ps = new Set(state.pins.map(p => `${p.mode}:${String(p.q).toLowerCase()}`));
+  state.pins = [...state.pins, ...(data.pins || []).filter(p => p?.q && !ps.has(`${p.mode}:${String(p.q).toLowerCase()}`))];
+  if (data.blocked) {
+    const b = state.blocked;
+    const ids = new Set(b.items.map(x => x.id));
+    const cs = new Set(b.creators.map(c => c.key));
+    state.blocked = {
+      words: [...new Set([...b.words, ...(data.blocked.words || []).filter(w => typeof w === 'string')])].slice(0, 100),
+      creators: [...b.creators, ...(data.blocked.creators || []).filter(c => c?.key && !cs.has(c.key))].slice(0, 500),
+      items: [...b.items, ...(data.blocked.items || []).filter(x => x?.id && !ids.has(x.id))].slice(0, 3000)
+    };
+  }
   if (data.settings) {
     for (const k of ['r34key', 'r34user', 'accessKey', 'sandbox', 'autoplayGifs', 'muteGifs', 'haptics']) {
       if (data.settings[k] != null && !state.settings[k]) state.settings[k] = data.settings[k];
     }
   }
-  persist('favorites', 'playlists', 'history', 'settings');
+  persist('favorites', 'playlists', 'history', 'xFollows', 'follows', 'pins', 'blocked', 'settings');
   notify();
   return { favorites: state.favorites.length, playlists: state.playlists.length };
 }

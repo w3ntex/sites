@@ -1,6 +1,7 @@
 // SearchX service worker: network-first for the app shell (always fresh after a deploy),
 // cache fallback when offline. The search API and media are never cached here.
-const CACHE = 'searchx-shell-v20';
+// 2.8: notifications for the subscriptions (neutral text: it shows on the locked screen).
+const CACHE = 'searchx-shell-v21';
 
 self.addEventListener('install', event => {
   self.skipWaiting();
@@ -33,5 +34,34 @@ self.addEventListener('fetch', event => {
       }
       return Response.error();
     }
+  })());
+});
+
+self.addEventListener('push', event => {
+  let data = {};
+  try { data = event.data ? event.data.json() : {}; } catch { data = {}; }
+  const title = data.title || 'Nouveautés';
+  const options = {
+    body: data.body || 'De nouvelles publications.',
+    tag: data.tag || 'sx-feed',
+    renotify: true,
+    icon: data.icon || undefined,
+    data: { url: data.url || './?feed=1' }
+  };
+  // iOS requires a notification for every push received.
+  event.waitUntil(self.registration.showNotification(title, options));
+});
+
+self.addEventListener('notificationclick', event => {
+  event.notification.close();
+  const url = new URL(event.notification.data?.url || './?feed=1', self.registration.scope).href;
+  event.waitUntil((async () => {
+    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const c of windows) {
+      if (!c.url.startsWith(self.registration.scope)) continue;
+      c.postMessage({ type: 'sx-open-feed' });
+      if ('focus' in c) return c.focus();
+    }
+    return self.clients.openWindow(url);
   })());
 });

@@ -1,10 +1,14 @@
 import { html, useState, useEffect, useRef, useLayoutEffect } from '../../vendor/preact-htm.mjs';
 import { Icon } from './icons.js';
 import { cx, Spinner } from './common.js';
-import { state, notify, openSheet, toast } from '../state.js';
+import { state, notify, openSheet, toast, updateSettings } from '../state.js';
 import { SOURCES } from '../config.js';
 import { toggleFavorite, isFavorite, logHistory, addWatched } from '../library.js';
-import { showOnlyCreator } from '../search.js';
+import { showOnlyCreator, runSearch } from '../search.js';
+import { isOffline, offlineUrls } from '../lib/offline.js';
+import { usefulTags, relatedQuery } from '../related.js';
+import { nextEpisode } from '../series.js';
+import { setPlaybackReader } from '../lib/session.js';
 import { downloadUrl, xVideoUrl } from '../api.js';
 import { haptic } from '../lib/haptics.js';
 import { duration, compact } from '../lib/format.js';
@@ -36,6 +40,9 @@ function makeVideo(boosted) {
   if (boosted) v.crossOrigin = 'anonymous';
   return v;
 }
+
+// The session keeps the time of the video on screen (lib/session.js).
+setPlaybackReader(id => (player && player.owner === id ? player.el.currentTime || 0 : 0));
 
 function getPlayer() {
   if (player) return player;
@@ -163,7 +170,8 @@ function clock(sec) {
   return duration(sec) || '0:00';
 }
 
-export function openViewer(items, id) {
+/** restored: opened again after iOS closed the app (paused, at `time` seconds). */
+export function openViewer(items, id, { restored = false, time = 0 } = {}) {
   const list = items.slice();
   const index = Math.max(0, list.findIndex(i => i.id === id));
   const p = getPlayer();
@@ -171,8 +179,17 @@ export function openViewer(items, id) {
   unlockPlayer(p);
   // The search field keeps the focus otherwise (keyboard open, keys typed into it).
   try { document.activeElement?.blur?.(); } catch { /* ignore */ }
-  state.viewer = { items: list, index, key: Date.now() };
+  state.viewer = { items: list, index, current: index, key: Date.now(), restored, startAt: restored ? time : 0 };
   notify();
+}
+
+/** A tag or "Plus comme ça" from the viewer: the search, on the item's site. */
+function searchFrom(q, src) {
+  haptic();
+  state.viewer = null;
+  state.tab = 'search';
+  notify();
+  runSearch(q, { tab: src });
 }
 
 export function closeViewer() {
@@ -182,27 +199,42 @@ export function closeViewer() {
 
 const PLAYABLE = /\.(mp4|m4v|mov|webm|m3u8)(\?|$)/i;
 
-function Poster({ item, children }) {
-  return html`<div class="vposter">
+/** onClick: a tap brings the viewer's controls back (they fade during a slideshow). */
+function Poster({ item, children, onClick }) {
+  return html`<div class="vposter" onClick=${onClick}>
     <img src=${item.thumb} alt="" referrerpolicy="no-referrer" draggable="false" />
     ${children}
   </div>`;
 }
 
-function OpenOnSite({ item, text }) {
+function OpenOnSite({ item, text, children, onTap }) {
   text = text || "Ce contenu se lit sur le site d'origine.";
-  return html`<${Poster} item=${item}>
+  return html`<${Poster} item=${item} onClick=${onTap}>
     <div class="vposter-msg">
       <p>${text}</p>
       <a class="btn" href=${item.url} target="_blank" rel="noopener noreferrer" onClick=${() => haptic()}>
         <${Icon} name="external" size=${17} /> Ouvrir sur ${SOURCES[item.src]?.name || 'le site'}
       </a>
+      ${children}
+    </div>
+  <//>`;
+}
+
+/** Hstream episode (2.8): every episode of the series, and the next one in a tap. */
+function HstreamSlide({ item, items, onGoTo, onTap }) {
+  const next = nextEpisode(items, item);
+  return html`<${OpenOnSite} item=${item} text=${OPEN_TEXT.hstream} onTap=${onTap}>
+    <div class="vposter-row">
+      <button type="button" class="btn ghost small" onClick=${e => { e.stopPropagation(); haptic(); openSheet('series', { name: item.by?.[0] || '', from: item }); }}>
+        <${Icon} name="stack" size=${16} /> Tous les épisodes</button>
+      ${next && html`<button type="button" class="btn ghost small" onClick=${e => { e.stopPropagation(); onGoTo(next.id); }}>
+        <${Icon} name="nextEp" size=${16} /> Épisode suivant</button>`}
     </div>
   <//>`;
 }
 
 /** Video or GIF file, played by the shared player while its slide is shown. */
-function NativeVideo({ item, active, onTap }) {
+function NativeVideo({ item, active, onTap, noAutoplay = false, startAt = 0 }) {
   const box = useRef(null);
   const isGif = item.type === 'gif';
   const [failed, setFailed] = useState(false);
@@ -212,7 +244,7 @@ function NativeVideo({ item, active, onTap }) {
   useLayoutEffect(() => {
     if (!active || failed || !box.current) return;
     const p = getPlayer();
-    const autoplay = !isGif || state.settings.autoplayGifs;
+    const autoplay = (!isGif || state.settings.autoplayGifs) && !noAutoplay;
     let live = true;
     let unwatch = null;
     const sync = type => {
@@ -230,7 +262,7 @@ function NativeVideo({ item, active, onTap }) {
     const mount = (boost, opts = {}) => {
       if (!live || !box.current) return;
       setDeciding(false);
-      mountMedia(p, box.current, item, { autoplay, gif: isGif, boost, ...opts });
+      mountMedia(p, box.current, item, { autoplay, gif: isGif, boost, at: startAt, ...opts });
       sync('mount');
       unwatch?.();
       unwatch = p.el === p.boosted ? watchBoost(p.el, fallBack) : null;
@@ -364,12 +396,19 @@ function VideoBar({ item }) {
       onClick=${e => { e.stopPropagation(); haptic(); setSound(p, muted); }}>
       <${Icon} name=${muted ? 'mute' : 'volume'} size=${18} />${muted && p.soundBlocked ? html`<span>Activer le son</span>` : null}
     </button>
+    <button type="button" class=${cx('vbar-btn', state.settings.autoNext && 'on')} aria-label="Enchaîner automatiquement" aria-pressed=${state.settings.autoNext ? 'true' : 'false'}
+      onClick=${e => {
+        e.stopPropagation(); haptic();
+        const on = !state.settings.autoNext;
+        updateSettings({ autoNext: on });
+        toast(on ? 'Enchaînement : la suite démarre à la fin' : 'Enchaînement désactivé');
+      }}><${Icon} name="autoNext" size=${16} /></button>
     ${item.type === 'video' && html`<button type="button" class="vbar-btn" aria-label="Plein écran" onClick=${e => { e.stopPropagation(); fullscreen(); }}>
       <${Icon} name="expand" size=${17} /></button>`}
   </div>`;
 }
 
-function EmbedPlayer({ item, active, autostart = false }) {
+function EmbedPlayer({ item, active, autostart = false, onTap }) {
   const auto = autostart || state.settings.autoplayVideos;
   const [playing, setPlaying] = useState(auto && active);
   const [sandbox, setSandbox] = useState(state.settings.sandbox);
@@ -382,7 +421,7 @@ function EmbedPlayer({ item, active, autostart = false }) {
     return () => setVideoAudible(key, false);
   }, [playing, active]);
   if (!playing) {
-    return html`<${Poster} item=${item}>
+    return html`<${Poster} item=${item} onClick=${onTap}>
       <button type="button" class="vplay" aria-label="Lire" onClick=${e => { e.stopPropagation(); haptic(); prepareVideoSound(); setPlaying(true); }}>
         <${Icon} name="play" size=${34} />
       </button>
@@ -470,7 +509,7 @@ function ZoomImage({ item, active, onZoom, onTap }) {
 }
 
 /** X video: its file address is read from the post page (through the server) when it is shown. */
-function XVideo({ item, active, onTap }) {
+function XVideo({ item, active, onTap, noAutoplay = false, startAt = 0 }) {
   const [video, setVideo] = useState(null);
   const [error, setError] = useState('');
   useEffect(() => {
@@ -481,21 +520,52 @@ function XVideo({ item, active, onTap }) {
   }, [active]);
   if (error) return html`<${OpenOnSite} item=${item} text=${`${error} Tu peux l'ouvrir sur X.`} />`;
   if (!video) return html`<${Poster} item=${item}><span class="vloading"><${Spinner} size=${28} /></span><//>`;
-  return html`<${NativeVideo} item=${{ ...item, media: video.url }} active=${active} onTap=${onTap} />`;
+  return html`<${NativeVideo} item=${{ ...item, media: video.url }} active=${active} onTap=${onTap} noAutoplay=${noAutoplay} startAt=${startAt} />`;
 }
 
 const OPEN_TEXT = {
   hstream: "Les épisodes se regardent sur hstream.moe (le site refuse d'être affiché dans une autre app). Le lien s'ouvre dans Safari."
 };
 
-function Slide({ item, active, onZoom, onTap, onReveal }) {
+/** A file kept on the phone (2.8): played from the phone itself, even without a connection. */
+function OfflineSlide(props) {
+  const { item } = props;
+  const [urls, setUrls] = useState(null);
+  const [missing, setMissing] = useState(false);
+  useEffect(() => {
+    let live = true;
+    offlineUrls(item.id).then(u => { if (!live) return; if (u) setUrls(u); else setMissing(true); });
+    return () => { live = false; };
+  }, [item.id]);
+  if (missing) return html`<${Slide} ...${props} online=${true} />`;
+  if (!urls) return html`<${Poster} item=${item}><span class="vloading"><${Spinner} size=${28} /></span><//>`;
+  const meta = state.offline.find(o => o.id === item.id);
+  const local = { ...item, media: urls.media, full: urls.media, thumb: urls.thumb || item.thumb, thumb2: null };
+  if (item.type === 'image' || /^image\//.test(meta?.mime || '')) return html`<${ZoomImage} item=${local} active=${props.active} onZoom=${props.onZoom} onTap=${props.onTap} />`;
+  return html`<${NativeVideo} item=${local} active=${props.active} onTap=${props.onReveal} noAutoplay=${props.noAutoplay} startAt=${props.startAt} />`;
+}
+
+/** Slides that don't play by themselves: the slideshow moves on after its delay. */
+function isTimed(item) {
+  const gifFile = item.type === 'gif' && /\.gif(\?|$)/i.test(item.media || '');
+  if (item.type === 'image' || gifFile) return true;
+  if (isOffline(item.id)) return false;
+  if (item.src === 'x' && !item.media) return false;
+  return !(item.media && PLAYABLE.test(item.media));
+}
+
+function Slide({ item, items, active, onZoom, onTap, onReveal, onGoTo, noAutoplay = false, startAt = 0, online = false }) {
+  if (!online && isOffline(item.id)) {
+    return html`<${OfflineSlide} item=${item} items=${items} active=${active} onZoom=${onZoom} onTap=${onTap} onReveal=${onReveal} onGoTo=${onGoTo} noAutoplay=${noAutoplay} startAt=${startAt} />`;
+  }
   // Animated .gif files (Danbooru, Rule34…) are pictures: shown like images, not "open on the site".
   const gifFile = item.type === 'gif' && /\.gif(\?|$)/i.test(item.media || '');
   if (item.type === 'image' || gifFile) return html`<${ZoomImage} item=${item} active=${active} onZoom=${onZoom} onTap=${onTap} />`;
-  if (item.src === 'x' && !item.media && item.type !== 'image') return html`<${XVideo} item=${item} active=${active} onTap=${onReveal} />`;
-  if (item.media && PLAYABLE.test(item.media)) return html`<${NativeVideo} item=${item} active=${active} onTap=${onReveal} />`;
-  if (item.embed) return html`<${EmbedPlayer} item=${item} active=${active} autostart=${item.type === 'gif'} />`;
-  return html`<${OpenOnSite} item=${item} text=${OPEN_TEXT[item.src]} />`;
+  if (item.src === 'x' && !item.media && item.type !== 'image') return html`<${XVideo} item=${item} active=${active} onTap=${onReveal} noAutoplay=${noAutoplay} startAt=${startAt} />`;
+  if (item.media && PLAYABLE.test(item.media)) return html`<${NativeVideo} item=${item} active=${active} onTap=${onReveal} noAutoplay=${noAutoplay} startAt=${startAt} />`;
+  if (item.embed) return html`<${EmbedPlayer} item=${item} active=${active} autostart=${item.type === 'gif'} onTap=${onTap} />`;
+  if (item.src === 'hstream') return html`<${HstreamSlide} item=${item} items=${items} onGoTo=${onGoTo} onTap=${onTap} />`;
+  return html`<${OpenOnSite} item=${item} text=${OPEN_TEXT[item.src]} onTap=${onTap} />`;
 }
 
 /**
@@ -510,23 +580,74 @@ export function Viewer() {
   const [chrome, setChrome] = useState(true);
   const [dragX, setDragX] = useState(0);
   const [hint, setHint] = useState(() => items.length > 1 && !load('hint.vswipe', false));
+  const [show, setShow] = useState(false); // slideshow (2.8)
+  const [restored, setRestored] = useState(Boolean(V.restored)); // reopened after iOS closed the app: paused
   const track = useRef(null);
   const idxRef = useRef(V.index);
   const drag = useRef(null);
   const dragXRef = useRef(0);
   dragXRef.current = dragX;
+  const auto = useRef({});
+  auto.current = { on: show || state.settings.autoNext, show, zoomed };
 
   useLayoutEffect(() => {
     const el = track.current;
     if (el) el.scrollTop = V.index * el.clientHeight;
   }, [V.key]);
 
-  const go = d => {
+  const go = (d, { quiet = false } = {}) => {
     const el = track.current;
     const i = idxRef.current + d;
     if (!el || i < 0 || i >= items.length) return;
-    haptic();
+    if (!quiet) haptic();
     el.scrollTo({ top: i * el.clientHeight, behavior: 'smooth' });
+  };
+  const goTo = id => {
+    const i = items.findIndex(it => it.id === id);
+    if (i >= 0) go(i - idxRef.current);
+  };
+
+  // Enchaînement / diaporama: the next item at the end of a video, after a few GIF loops, or after the
+  // slideshow's delay for pictures. The end of the list stops the slideshow.
+  const advance = () => {
+    if (state.sheet || auto.current.zoomed) return;
+    if (idxRef.current < items.length - 1) { go(1, { quiet: true }); return; }
+    if (auto.current.show) { setShow(false); toast('Fin du diaporama'); }
+  };
+  useEffect(() => {
+    const p = getPlayer();
+    let lastT = 0;
+    let loops = 0;
+    return p.on(type => {
+      if (type === 'owner') { lastT = 0; loops = 0; return; }
+      if (!auto.current.on) return;
+      const v = p.el;
+      if (type === 'ended' && !p.gif) { advance(); return; }
+      if (type === 'timeupdate' && p.gif) {
+        const t = v.currentTime || 0;
+        if (t + 0.3 < lastT) {
+          loops++;
+          const d = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 3;
+          if (loops >= Math.max(1, Math.min(4, Math.ceil(7 / d)))) { loops = 0; advance(); }
+        }
+        lastT = t;
+      }
+    });
+  }, []);
+  useEffect(() => {
+    const it = items[idx];
+    if (!show || !it || !isTimed(it) || zoomed) return;
+    const t = setTimeout(advance, (state.settings.slideSec || 5) * 1000);
+    return () => clearTimeout(t);
+  }, [show, idx, zoomed]);
+  const toggleShow = () => {
+    haptic();
+    const on = !show;
+    setShow(on);
+    setChrome(true);
+    toast(on ? `Diaporama · ${state.settings.slideSec || 5} s par image` : 'Diaporama arrêté');
+    // A video on screen when it starts: it plays, and the next item comes at its end.
+    if (on && player?.owner && player.el.paused) togglePlay(player);
   };
 
   useEffect(() => {
@@ -572,20 +693,22 @@ export function Viewer() {
     const i = Math.round(el.scrollTop / el.clientHeight);
     if (i !== idxRef.current && i >= 0 && i < items.length) {
       idxRef.current = i;
+      if (state.viewer) state.viewer.current = i;
       setIdx(i);
       setZoomed(false);
-      setChrome(true);
+      setChrome(!show);
       setHint(false);
+      setRestored(false);
     }
   };
 
-  // Controls fade away after a moment on images / GIFs; a tap brings them back.
+  // Controls fade away after a moment on images / GIFs (and during the slideshow); a tap brings them back.
   useEffect(() => {
     const it = items[idx];
-    if (!chrome || !it || it.type === 'video') return;
+    if (!chrome || !it || (it.type === 'video' && !show)) return;
     const t = setTimeout(() => setChrome(false), 3500);
     return () => clearTimeout(t);
-  }, [idx, chrome]);
+  }, [idx, chrome, show]);
 
   // Swipe right to close (not while zoomed, not on the time bar; embedded players keep their touches).
   const onTouchStart = e => {
@@ -623,6 +746,8 @@ export function Viewer() {
   const fav = isFavorite(item.id);
   const src = SOURCES[item.src];
   const dl = downloadUrl(item);
+  const tags = usefulTags(item, 10);
+  const related = relatedQuery(item);
   const meta = [
     src?.name,
     item.type === 'video' ? duration(item.dur) : item.type === 'gif' ? 'GIF' : 'Image',
@@ -643,9 +768,11 @@ export function Viewer() {
     onTouchStart=${onTouchStart} onTouchMove=${onTouchMove} onTouchEnd=${onTouchEnd} onTouchCancel=${onTouchEnd}>
     <div class=${cx('vtrack', (zoomed || dragX > 0) && 'locked')} ref=${track} onScroll=${onScroll}>
       ${items.map((it, i) => html`<div class="vslide" key=${it.id}>
-        ${Math.abs(i - idx) <= 1 ? html`<${Slide} item=${it} active=${i === idx} onZoom=${setZoomed} onTap=${() => setChrome(c => !c)} onReveal=${reveal} />` : null}
+        ${Math.abs(i - idx) <= 1 ? html`<${Slide} item=${it} items=${items} active=${i === idx} onZoom=${setZoomed} onTap=${() => setChrome(c => !c)} onReveal=${reveal}
+          onGoTo=${goTo} noAutoplay=${restored && i === V.index} startAt=${restored && i === V.index ? V.startAt || 0 : 0} />` : null}
       </div>`)}
     </div>
+    ${show && isTimed(item) && !zoomed ? html`<div class="vshow-bar" key=${`sb-${idx}`} style=${`--d:${state.settings.slideSec || 5}s`} aria-hidden="true"><i></i></div>` : null}
 
     ${hint && html`<div class="vhint" aria-hidden="true"><${Icon} name="chevronUp" size=${30} /><span>Glisse vers le haut pour la suite</span></div>`}
 
@@ -653,6 +780,8 @@ export function Viewer() {
       <button type="button" class="icon-btn glass" aria-label="Fermer" onClick=${() => { haptic(); closeViewer(); }}><${Icon} name="x" size=${20} /></button>
       <div class="vtop-right">
         <div class="vcount"><b>${idx + 1}</b> / ${items.length}</div>
+        ${items.length > 1 && html`<button type="button" class=${cx('icon-btn glass', show && 'on')} aria-label=${show ? 'Arrêter le diaporama' : 'Diaporama'}
+          aria-pressed=${show ? 'true' : 'false'} onClick=${toggleShow}><${Icon} name=${show ? 'pause' : 'slides'} size=${19} /></button>`}
         <button type="button" class=${cx('icon-btn glass', fav && 'fav')} aria-label="Favori" onClick=${() => { haptic(); toggleFavorite(item); }}>
           <${Icon} name=${fav ? 'heartFill' : 'heart'} size=${20} />
         </button>
@@ -666,6 +795,10 @@ export function Viewer() {
         <p>${meta}</p>
         ${item.by?.length ? html`<div class="vcreators">${item.by.slice(0, 3).map(n => html`<button type="button" key=${n} class="chip small ghost"
           onClick=${() => { haptic(); showOnlyCreator(n); state.tab = 'search'; closeViewer(); }}><${Icon} name="user" size=${12} /><span>${n}</span></button>`)}</div>` : null}
+        ${(tags.length || related) ? html`<div class="vtags">
+          ${related && html`<button type="button" class="chip small vtag more" onClick=${() => searchFrom(related, item.src)}><${Icon} name="wand" size=${12} /><span>Plus comme ça</span></button>`}
+          ${tags.map(t => html`<button type="button" key=${t} class="chip small vtag" onClick=${() => searchFrom(t, item.src)}>#${t}</button>`)}
+        </div>` : null}
       </div>
       <${VideoBar} item=${item} key=${item.id} />
       <div class="vactions">

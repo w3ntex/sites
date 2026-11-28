@@ -24,6 +24,8 @@
     (function () {
       try {
         var s = JSON.parse(localStorage.getItem('sx.settings') || '{}') || {};
+        // Calculator facade (2.8): a black screen while loading, never the SearchX logo.
+        if (s.facade && (s.pinHash || s.bioId)) document.documentElement.className += ' sx-calc sx-calc-boot';
         var hentai = s.mode ? s.mode === 'hentai' : (s.hentai === true || (s.hentai === undefined && s.theme === 'hentai'));
         if (hentai) {
           document.documentElement.setAttribute('data-theme', 'hentai');
@@ -43,6 +45,13 @@
   <div id="app">
     <div class="boot"><img src="icons/app-180.png" alt="" width="72" height="72"></div>
   </div>
+  <script>
+    // The loading picture is the home-screen icon chosen (Calculatrice, Notes, Horloge…).
+    try {
+      var k = { classic: 'classic', calc: 'calc', notes: 'notes', clock: 'clock' }[(JSON.parse(localStorage.getItem('sx.settings') || '{}') || {}).installIcon];
+      if (k) document.querySelector('.boot img').src = 'icons/' + k + '-180.png';
+    } catch (e) {}
+  </script>
   <noscript><p style="color:#fff;padding:24px">SearchX a besoin de JavaScript.</p></noscript>
   <script type="module" src="js/main.js"></script>
 </body>

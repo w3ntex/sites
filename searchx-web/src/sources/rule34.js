@@ -108,10 +108,12 @@ export async function resolveTags(keyword, suggestFn = suggestTags) {
   return tags;
 }
 
-export async function search({ q, page, sort, media, env, request }) {
+export async function search({ q, page, sort, media, env, request, not = [] }) {
   const tags = await resolveTags(q);
   if (!tags.length) return { items: [], more: false };
-  const all = [...tags, 'rating:explicit', ...BOORU_NEGATIVE_TAGS.map(t => `-${t}`)];
+  // Words the user left out ("-word", 2.8) become negative tags; never metatags (no ":").
+  const minus = not.map(w => w.replace(/\s+/g, '_').replace(/[^a-z0-9_()'.!-]/g, '')).filter(w => w.length >= 2 && !tags.includes(w));
+  const all = [...tags, 'rating:explicit', ...BOORU_NEGATIVE_TAGS.map(t => `-${t}`), ...minus.map(t => `-${t}`)];
   if (media === 'gif') all.push('animated', '-video');
   else if (media === 'video') all.push('video');
   else if (media === 'image') all.push('-animated', '-video');

@@ -42,7 +42,13 @@ http.createServer(async (req, res) => {
     if (url.pathname.startsWith('/api/')) {
       const headers = new Headers();
       for (const [k, v] of Object.entries(req.headers)) if (typeof v === 'string') headers.set(k, v);
-      const out = await worker.fetch(new Request(url, { method: req.method, headers }), {}, { waitUntil() {} });
+      let body;
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        const chunks = [];
+        for await (const c of req) chunks.push(c);
+        body = Buffer.concat(chunks);
+      }
+      const out = await worker.fetch(new Request(url, { method: req.method, headers, body }), {}, { waitUntil() {} });
       res.writeHead(out.status, Object.fromEntries(out.headers));
       return res.end(Buffer.from(await out.arrayBuffer()));
     }

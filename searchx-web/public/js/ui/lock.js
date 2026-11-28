@@ -1,10 +1,11 @@
 import { html, useState, useEffect, useRef } from '../../vendor/preact-htm.mjs';
 import { Icon } from './icons.js';
 import { Sheet, cx } from './common.js';
-import { state, notify, updateSettings, closeSheet, toast, resetEverything } from '../state.js';
+import { state, notify, updateSettings, closeSheet, toast, resetEverything, enterDecoy } from '../state.js';
 import { hashPin, newSalt, verifyBiometrics, describeAuthError } from '../lib/lock.js';
 import { haptic } from '../lib/haptics.js';
 import { Petals, isNeon } from './theme.js';
+import { CalcLock } from './calc.js';
 
 export function PinPad({ value, length = 4, error = false, onDigit, onDelete, extraKey = null }) {
   return html`<div class="pinpad-wrap">
@@ -26,6 +27,14 @@ function unlock() {
 }
 
 export function LockScreen() {
+  const s = state.settings;
+  // 2.8: the "Calculatrice" facade, unless asked for the usual screen (long press on its display).
+  const [real, setReal] = useState(false);
+  if (s.facade && !real) return html`<${CalcLock} onReal=${() => setReal(true)} />`;
+  return html`<${SearchXLock} />`;
+}
+
+function SearchXLock() {
   const s = state.settings;
   const [pin, setPin] = useState('');
   const [error, setError] = useState(false);
@@ -83,6 +92,8 @@ export function LockScreen() {
 
   const check = async p => {
     if (await hashPin(p, s.pinSalt) === s.pinHash) { haptic(); unlock(); return; }
+    // The decoy code (2.8): the app opens on an empty profile, nothing real is shown.
+    if (s.decoyHash && await hashPin(p, s.decoySalt) === s.decoyHash) { haptic(); enterDecoy(); unlock(); return; }
     haptic();
     setError(true);
     setTimeout(() => { setError(false); setPin(''); }, 480);
@@ -147,7 +158,9 @@ export function LockScreen() {
   </div>`;
 }
 
-export function PinSetupSheet() {
+/** target 'decoy' (2.8): the second code, which opens an empty profile. */
+export function PinSetupSheet({ target = 'pin' } = {}) {
+  const decoy = target === 'decoy';
   const [step, setStep] = useState('new');
   const [first, setFirst] = useState('');
   const [pin, setPin] = useState('');
@@ -167,12 +180,22 @@ export function PinSetupSheet() {
       setTimeout(() => { setError(false); setPin(''); setFirst(''); setStep('new'); toast('Les codes ne correspondent pas.'); }, 480);
       return;
     }
+    const s = state.settings;
+    // The two codes must differ (each opens its own profile).
+    const other = decoy ? (s.pinHash && await hashPin(p, s.pinSalt) === s.pinHash) : (s.decoyHash && await hashPin(p, s.decoySalt) === s.decoyHash);
+    if (other) {
+      setError(true);
+      setTimeout(() => { setError(false); setPin(''); setFirst(''); setStep('new'); toast(decoy ? 'Choisis un autre code que ton code SearchX.' : 'Ce code est déjà ton code leurre.'); }, 480);
+      return;
+    }
     const salt = newSalt();
-    updateSettings({ pinSalt: salt, pinHash: await hashPin(p, salt) });
-    toast('Code activé');
+    if (decoy) updateSettings({ decoySalt: salt, decoyHash: await hashPin(p, salt) });
+    else updateSettings({ pinSalt: salt, pinHash: await hashPin(p, salt) });
+    toast(decoy ? 'Code leurre activé : il ouvre SearchX vide' : 'Code activé');
     close();
   };
-  return html`<${Sheet} title=${step === 'new' ? 'Choisis un code à 4 chiffres' : 'Confirme le code'} onClose=${closeSheet}>
+  const title = decoy ? (step === 'new' ? 'Choisis le code leurre' : 'Confirme le code leurre') : (step === 'new' ? 'Choisis un code à 4 chiffres' : 'Confirme le code');
+  return html`<${Sheet} title=${title} onClose=${closeSheet}>
     ${close => html`<${PinPad} value=${pin} error=${error} onDigit=${d => digit(d, close)} onDelete=${() => setPin(pin.slice(0, -1))} />`}
   <//>`;
 }

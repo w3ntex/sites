@@ -8,12 +8,15 @@ import { SettingsTab } from './settings-tab.js';
 import { Viewer } from './viewer.js';
 import { MusicIsland } from './music.js';
 import { MusicTab } from './music-tab.js';
-import { goHome } from '../search.js';
+import { goHome, runFeed } from '../search.js';
 import { SheetHost } from './sheets.js';
 import { LockScreen } from './lock.js';
-import { state, notify, useAppState, updateSettings, lockEnabled, switchTab } from '../state.js';
+import { CalcFace } from './calc.js';
+import { openViewer } from './viewer.js';
+import { state, notify, useAppState, updateSettings, lockEnabled, lockNow, switchTab, exitDecoy } from '../state.js';
 import { haptic } from '../lib/haptics.js';
 import { authBusy } from '../lib/lock.js';
+import { startPanic, silenceAll } from '../lib/panic.js';
 import { Petals, isNeon } from './theme.js';
 
 const TABS = [
@@ -52,7 +55,7 @@ function TabBar() {
         haptic();
         if (state.tab === id) {
           // Accueil again: back to the welcome page (results forgotten), at the top.
-          if (id === 'search' && state.search.query) { goHome(); return; }
+          if (id === 'search' && (state.search.query || state.search.feed)) { goHome(); return; }
           if (id === 'library' && state.playlistId) { state.playlistId = null; notify(); }
           window.scrollTo({ top: 0, behavior: 'smooth' });
           return;
@@ -102,18 +105,29 @@ function onLeave() {
   if (state.settings.blur) setCover(true);
   hiddenAt = Date.now();
   document.querySelectorAll('video').forEach(v => { try { v.pause(); } catch { /* ignore */ } });
-  if (lockEnabled() && !(state.settings.lockDelay > 0)) { state.locked = true; notify(); }
+  // Locking also leaves the decoy profile (2.8): the next code decides again.
+  if (lockEnabled() && !(state.settings.lockDelay > 0)) { state.locked = true; exitDecoy(); notify(); }
 }
 
 function onReturn() {
-  if (lockEnabled() && hiddenAt && (Date.now() - hiddenAt) / 1000 >= (state.settings.lockDelay || 0)) state.locked = true;
+  if (lockEnabled() && hiddenAt && (Date.now() - hiddenAt) / 1000 >= (state.settings.lockDelay || 0)) { state.locked = true; exitDecoy(); }
   hiddenAt = 0;
   edgeCover = false;
   setCover(false);
   notify();
 }
 
+/** Panic gesture (2.8): silence, close everything, lock (the calculator facade shows if it is on). */
+function panic() {
+  silenceAll();
+  state.viewer = null;
+  state.sheet = null;
+  if (lockEnabled()) lockNow();
+  notify();
+}
+
 function installPrivacyHandlers() {
+  startPanic(panic);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') onLeave(); else onReturn();
   });
@@ -192,7 +206,22 @@ export function App() {
   // No page scrolling behind overlays.
   useEffect(() => {
     document.documentElement.classList.toggle('noscroll', Boolean(s.viewer || s.sheet || (s.locked && lockEnabled()) || !s.settings.ageOK));
+    // The app-switcher picture is the calculator when the facade is on (css: html.sx-cover.sx-calc).
+    document.documentElement.classList.toggle('sx-calc', Boolean(s.settings.facade && lockEnabled()));
   });
+
+  // Once unlocked: the viewer as it was before iOS closed the app (2.8), the feed asked by a notification.
+  const open = s.settings.ageOK && !(s.locked && lockEnabled()) && !s.hidden;
+  useEffect(() => {
+    if (!open) return;
+    if (s.pendingViewer && !s.viewer) {
+      const v = s.pendingViewer;
+      s.pendingViewer = null;
+      const it = v.items[v.index] || v.items[0];
+      if (it) openViewer(v.items, it.id, { restored: true, time: v.time || 0 });
+    }
+    if (s.openFeed) { s.openFeed = false; runFeed(); }
+  }, [open, s.pendingViewer, s.openFeed]);
 
   // Pages slide in from the side of the tab they come from.
   const lastTab = useRef(s.tab);
@@ -221,10 +250,11 @@ export function App() {
     ${s.viewer && html`<${Viewer} key=${s.viewer.key} />`}
     ${island && html`<${MusicIsland} />`}
     <${SheetHost} />
-    ${!locked && html`<${Toast} toast=${s.toast} />`}
+    ${!locked && html`<${Toast} toast=${s.toast} onDone=${() => { s.toast = null; notify(); }} />`}
     ${s.update && html`<button type="button" class="update-pill" onClick=${() => location.reload()}><${Icon} name="refresh" size=${15} /> Nouvelle version · toucher pour recharger</button>`}
     ${!s.settings.ageOK && html`<${AgeGate} />`}
     ${locked && html`<${LockScreen} key="lock" />`}
-    ${s.hidden && !locked && html`<div class="privacy-cover"><img src="icons/${s.settings.installIcon || 'app'}-180.png" alt="" /></div>`}
+    ${s.hidden && !locked && html`<div class=${s.settings.facade && lockEnabled() ? 'privacy-cover calc-cover' : 'privacy-cover'}>${s.settings.facade && lockEnabled()
+      ? html`<${CalcFace} />` : html`<img src="icons/${s.settings.installIcon || 'app'}-180.png" alt="" />`}</div>`}
   </div>`;
 }

@@ -1,6 +1,8 @@
 // Search engine: asks every enabled source of the current mode at once, and shows ONE site at a
 // time (tabs), in that site's own order — results are never mixed. Changing sort, duration or
 // quality re-ranks what is already loaded (no reload); changing the media type searches again.
+// 2.8: "-word" exclusions, hidden creators / results, "Masquer les déjà vus", the subscriptions feed
+// (one tab per site too) and the session kept across iOS closing the app.
 
 import { state, notify, emptySearch, toast, persist } from './state.js';
 import { SOURCES, SOURCE_ORDER, modeOf, modeSources } from './config.js';
@@ -8,6 +10,11 @@ import { searchSource, REFUSED_MESSAGE } from './api.js';
 import { isQueryAllowed } from './shared/safety.js';
 import { save } from './lib/storage.js';
 import { fitsMode, translateQuery, keywords, matchesKeywords, KEYWORD_FILTERED, isHentaiQuery, forMode } from './modes.js';
+import { splitExclusions, exclusionWords, isExcluded, maskTester, seenIds, creatorKey, setContentRefresh } from './content.js';
+import { followsOf, feedSources, followKey, followQuery, markSeen, saveSeen, countNew, mergeFeed, touchFollow } from './follows.js';
+import { sameSeries } from './series.js';
+
+export { creatorKey };
 
 const SOURCE_TIMEOUT_MS = 35000;
 let generation = 0;
@@ -17,6 +24,12 @@ const controllers = new Set();
 export function activeSources(f = state.filters) {
   return modeSources(modeOf(state.settings))
     .filter(s => f.sources.includes(s) && (f.media === 'all' || SOURCES[s].types.includes(f.media)));
+}
+
+/** The tabs on screen: the enabled sites, or the sites with subscriptions in the feed. */
+export function tabSources() {
+  const S = state.search;
+  return S.feed ? (S.sources || []) : activeSources();
 }
 
 function abortAll() {
@@ -49,26 +62,32 @@ function allowed(q) {
   return isQueryAllowed(q, { drawn: state.settings.mode === 'hentai' });
 }
 
+/** "@name": an X account (15 characters at most) — RedGIFs names may be longer and have dots. */
+const X_ACCOUNT = /^@\w{1,15}$/;
+const AT_NAME = /^@[\w.-]{1,40}$/;
+
 /** @param opts.tab open this site's tab (e.g. "x" for an @account) */
 export function runSearch(raw, { tab = null } = {}) {
   const q = String(raw || '').trim();
   if (!q) return;
   if (!allowed(q)) { start(q); return; } // shows the refusal, not remembered
+  const { text } = splitExclusions(q);
+  if (!text) { toast('Ajoute au moins un mot à chercher (« -mot » exclut un mot).'); return; }
   if (!activeSources().length) {
     toast('Aucune source activée pour ce type de média.');
     return;
   }
   // Porn mode never shows hentai: "hentai", "anime"… are offered in hentai mode instead.
-  if (mode() === 'porn' && isHentaiQuery(q)) {
+  if (mode() === 'porn' && isHentaiQuery(text)) {
     abortAll();
     generation++;
-    state.search = { ...emptySearch(), query: q, redirect: 'hentai' };
+    state.search = { ...emptySearch(), query: q, text, redirect: 'hentai' };
     notify();
     return;
   }
   rememberRecent(q);
   // "@name" is an X account: open the X tab directly.
-  const wanted = tab || (/^@\w{1,15}$/.test(q) && activeSources().includes('x') ? 'x' : null);
+  const wanted = tab || (X_ACCOUNT.test(text) && activeSources().includes('x') ? 'x' : null);
   start(q, { tab: wanted });
 }
 
@@ -92,12 +111,16 @@ function start(q, { fresh = false, tab = null, keepTab = false } = {}) {
     notify();
     return;
   }
+  const { text, minus } = splitExclusions(q);
   const S = emptySearch();
   S.query = q;
+  S.text = text;
   S.mode = mode();
   // Sites tag in English: common French words are searched in English.
-  S.sent = forMode(translateQuery(q), S.mode);
-  S.words = /^@\w+$/.test(q) ? [] : keywords(S.sent);
+  S.sent = forMode(translateQuery(text), S.mode);
+  S.minus = minus;
+  S.words = AT_NAME.test(text) ? [] : keywords(S.sent);
+  S.seen = seenIds();
   S.loading = true;
   const sources = activeSources();
   for (const src of sources) S.per[src] = newPer();
@@ -118,6 +141,11 @@ function newPer() {
   return { state: 'loading', items: [], page: 0, more: true, cursor: null, error: null, debug: '', phone: '', tags: null, via: null, profile: null };
 }
 
+/** Words the sites that understand exclusions get with the search (Rule34 tags, X search). */
+function sentExclusions(S) {
+  return exclusionWords([...S.minus, ...state.blocked.words]).slice(0, 12);
+}
+
 async function fetchOne(g, src, page, fresh = false) {
   const S = state.search;
   const per = S.per[src];
@@ -131,7 +159,7 @@ async function fetchOne(g, src, page, fresh = false) {
     const f = state.filters;
     const res = await searchSource(src, {
       q: S.sent || S.query, page, sort: f.sort, media: f.media, dur: f.dur, hd: f.hd,
-      cursor: page > 1 ? per.cursor : '', fresh
+      cursor: page > 1 ? per.cursor : '', fresh, not: sentExclusions(S)
     }, ctrl.signal);
     if (g !== generation || state.search !== S) return;
     const known = new Set(per.items.map(i => i.id));
@@ -182,7 +210,7 @@ function autoTab() {
   if (S.tabChosen) return;
   const per = S.per[S.tab];
   if (per && (per.state === 'loading' || per.items.length || per.embed)) return;
-  for (const src of activeSources()) {
+  for (const src of tabSources()) {
     const p = S.per[src];
     if (!p) continue;
     if (p.state === 'loading') return; // wait: an earlier tab may still answer
@@ -204,7 +232,7 @@ export function setTab(src) {
 export function canLoadMore() {
   const S = state.search;
   const per = S.per[S.tab];
-  if (!S.query || S.loadingMore || !per) return false;
+  if ((!S.query && !S.feed) || S.loadingMore || !per) return false;
   return per.state === 'done' && per.more;
 }
 
@@ -235,15 +263,19 @@ export function loadMore({ auto = false } = {}) {
 
 /** Runs the current search again (e.g. after switching mode). */
 export function rerunSearch() {
+  if (state.search.feed) { runFeed(); return; }
   if (state.search.query) runSearch(state.search.query);
 }
 
 export async function refresh() {
   const S = state.search;
-  if (!S.query) return;
-  const creators = S.selectedCreators;
-  start(S.query, { fresh: true, keepTab: true });
-  state.search.selectedCreators = creators;
+  if (!S.query && !S.feed) return;
+  if (S.feed) runFeed({ tab: S.tab, fresh: true });
+  else {
+    const creators = S.selectedCreators;
+    start(S.query, { fresh: true, keepTab: true });
+    state.search.selectedCreators = creators;
+  }
   await new Promise(resolve => {
     const check = () => (!state.search.loading ? resolve() : setTimeout(check, 200));
     check();
@@ -252,6 +284,7 @@ export async function refresh() {
 
 export function retrySource(src) {
   const S = state.search;
+  if (S.feed) { runFeed({ tab: src, fresh: true }); return; }
   if (!S.query || !S.per[src]) return;
   S.per[src] = newPer();
   notify();
@@ -264,7 +297,9 @@ export function setFilters(patch) {
   state.filters = next;
   save('filters', next);
   const S = state.search;
-  if (!S.query || S.notice) { notify(); return; }
+  if ((!S.query && !S.feed) || S.notice) { notify(); return; }
+  // The feed loads everything of each follow: the filters only change what is shown.
+  if (S.feed) { recompute(); notify(); return; }
 
   // A different media type changes what every source must be asked → new search.
   if (old.media !== next.media) { start(S.query, { keepTab: true }); return; }
@@ -314,10 +349,6 @@ export function resetFilters() {
 
 // ---- creators -----------------------------------------------------------------------------------
 
-export function creatorKey(name) {
-  return String(name || '').toLowerCase().replace(/^[@\s]+|\s+$/g, '');
-}
-
 export function toggleCreator(key) {
   const S = state.search;
   S.selectedCreators = S.selectedCreators.includes(key) ? S.selectedCreators.filter(k => k !== key) : [...S.selectedCreators, key];
@@ -359,7 +390,7 @@ const STOP = new Set(['the', 'a', 'an', 'and', 'of', 'with', 'in', 'on', 'de', '
 const TAGGED = new Set(['rule34', 'danbooru', 'yandere']);
 
 function norm(s) {
-  return String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
+  return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     .replace(/[_-]/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
 }
 
@@ -411,8 +442,8 @@ export function rank(list, sort, query, src = '') {
   if (sort === 'newest') return stableSort(list, it => it.date ?? -1);
   if (sort === 'rating') return stableSort(list, it => it.rating ?? it.likes ?? -1);
   // Relevance: the site's own order, with what really matches the words moved up.
-  // An X account (@name) keeps the account's own order.
-  if (/^@\w+$/.test(query)) return list;
+  // An account (@name) and the subscriptions feed keep their own order.
+  if (/^@[\w.-]+$/.test(query)) return list;
   return stableSort(list, makeScorer(query));
 }
 
@@ -433,23 +464,51 @@ function computeCreators(items) {
     .sort((a, b) => (b.count - a.count) || a.name.localeCompare(b.name));
 }
 
+/**
+ * What the current tab shows: the filters, without duplicates, hidden results / creators, excluded
+ * words and (when asked) results already opened — each counted for the results bar.
+ */
+export function visibleItems(items, { filters = state.filters, words = [], masked = maskTester(), seen = null } = {}) {
+  const ids = new Set();
+  const count = { excluded: 0, masked: 0, seen: 0 };
+  const list = [];
+  for (const it of items) {
+    if (!matchesLocal(it, filters) || ids.has(it.id)) continue;
+    ids.add(it.id);
+    if (masked(it)) { count.masked++; continue; }
+    if (words.length && isExcluded(it, words)) { count.excluded++; continue; }
+    if (seen && seen.has(it.id)) { count.seen++; continue; }
+    list.push(it);
+  }
+  return { list, count };
+}
+
 export function recompute() {
   const S = state.search;
   const f = state.filters;
   const per = S.per[S.tab];
-  const seen = new Set();
-  const list = (per?.items || []).filter(it => {
-    if (!matchesLocal(it, f) || seen.has(it.id)) return false;
-    seen.add(it.id);
-    return true;
+  const { list, count } = visibleItems(per?.items || [], {
+    filters: f,
+    words: exclusionWords([...(S.minus || []), ...state.blocked.words]),
+    seen: state.settings.hideSeen ? (S.seen || (S.seen = seenIds())) : null
   });
+  S.shown = count;
   S.creators = computeCreators(list);
   const selected = new Set(S.selectedCreators);
   const filtered = selected.size ? list.filter(it => (it.by || []).some(n => selected.has(creatorKey(n)))) : list;
   const kind = S.tab === 'x' ? S.xKind : 'all';
   const shown = kind === 'video' ? filtered.filter(it => it.type === 'video' || it.type === 'gif')
     : kind === 'photo' ? filtered.filter(it => it.type === 'image') : filtered;
-  S.results = rank(shown, f.sort, S.query, S.tab);
+  S.results = rank(shown, f.sort, S.feed ? '@feed' : (S.text || S.query), S.tab);
+}
+
+setContentRefresh(() => recompute());
+
+/** "Masquer les déjà vus": on or off; the list of what was seen is taken again. */
+export function setHideSeen(on) {
+  state.settings.hideSeen = on;
+  state.search.seen = seenIds();
+  recompute();
 }
 
 /** X account header: everything, videos only or photos only (like the menu of X's media tab). */
@@ -461,7 +520,7 @@ export function setXKind(kind) {
 
 export function isAnySourceLoading() {
   const per = state.search.per;
-  return activeSources().some(s => per[s]?.state === 'loading');
+  return tabSources().some(s => per[s]?.state === 'loading');
 }
 
 // ---- X accounts ---------------------------------------------------------------------------------
@@ -512,4 +571,191 @@ export function updateFollow(profile) {
   f.name = profile.name || f.name;
   f.avatar = profile.avatar || f.avatar;
   persist('xFollows');
+}
+
+// ---- subscriptions feed -------------------------------------------------------------------------
+// The latest posts of every follow, one tab per site like any search. A follow's posts are kept a
+// few minutes, so the home screen's count and the feed opened just after share one download.
+
+const FEED_TTL = 4 * 60 * 1000;
+const feedCache = new Map(); // follow key → { at, items, embed }
+
+async function mapLimit(list, limit, fn) {
+  let i = 0;
+  const run = async () => { while (i < list.length) { const k = i++; await fn(list[k], k); } };
+  await Promise.all(Array.from({ length: Math.min(limit, list.length) }, run));
+}
+
+/** Latest posts of one follow (cached a few minutes). */
+async function fetchFollow(f, signal, { fresh = false } = {}) {
+  const fk = followKey(f.src, f.key);
+  const hit = feedCache.get(fk);
+  if (!fresh && hit && Date.now() - hit.at < FEED_TTL) return hit;
+  const res = await searchSource(f.src, {
+    q: followQuery(f.src, f.key), page: 1, sort: 'newest', media: 'all', dur: 'any', hd: 'any', cursor: '', fresh, not: []
+  }, signal);
+  let items = (res.items || []).filter(it => it && it.id);
+  if (f.src === 'hstream') items = items.filter(it => sameSeries(it, f.key));
+  const out = { at: Date.now(), items, embed: Boolean(res.embed), profile: res.profile || null };
+  if (!out.embed) feedCache.set(fk, out);
+  return out;
+}
+
+/** Opens the subscriptions feed (Accueil → Abonnements). */
+export function runFeed({ tab = null, fresh = false } = {}) {
+  abortAll();
+  const g = ++generation;
+  const S = emptySearch();
+  S.feed = true;
+  S.mode = mode();
+  S.seen = seenIds();
+  const srcs = feedSources(S.mode);
+  S.sources = srcs;
+  S.loading = srcs.length > 0;
+  for (const src of srcs) S.per[src] = { ...newPer(), more: false, page: 1 };
+  if (tab && srcs.includes(tab)) { S.tab = tab; S.tabChosen = true; } else S.tab = srcs[0] || null;
+  state.search = S;
+  state.tab = 'search';
+  notify();
+  window.scrollTo({ top: 0 });
+  Promise.all(srcs.map(src => fetchFeedSource(g, src, fresh))).then(() => {
+    if (g !== generation) return;
+    S.loading = false;
+    saveSeen();
+    state.feedNew = { ...state.feedNew, [S.mode]: 0 };
+    notify();
+  });
+}
+
+async function fetchFeedSource(g, src, fresh) {
+  const S = state.search;
+  const per = S.per[src];
+  const follows = followsOf(S.mode).filter(f => f.src === src);
+  const errors = [];
+  const embeds = [];
+  await mapLimit(follows, src === 'x' ? 3 : 2, async f => {
+    if (g !== generation || state.search !== S) return;
+    const ctrl = new AbortController();
+    controllers.add(ctrl);
+    const timer = setTimeout(() => ctrl.abort('timeout'), SOURCE_TIMEOUT_MS);
+    try {
+      const got = await fetchFollow(f, ctrl.signal, { fresh });
+      if (g !== generation || state.search !== S) return;
+      if (got.embed) { embeds.push(f); return; }
+      const items = got.items.filter(it => fitsMode(it, S.mode)).map(it => ({ ...it, mode: S.mode, isNew: false }));
+      markSeen(followKey(f.src, f.key), items);
+      if (src === 'x' && got.profile?.user) updateFollow(got.profile);
+      if (src !== 'x' && items[0]?.thumb) touchFollow(f.src, f.key, { thumb: items[0].thumb });
+      per.items = mergeFeed(src, per.items.concat(items));
+      recompute();
+      notify();
+    } catch (e) {
+      if (g !== generation || state.search !== S) return;
+      const timedOut = ctrl.signal.aborted && ctrl.signal.reason === 'timeout';
+      if (ctrl.signal.aborted && !timedOut) return;
+      errors.push({ f, msg: timedOut ? "pas de réponse en 35 secondes" : (e?.message || 'erreur') });
+    } finally {
+      clearTimeout(timer);
+      controllers.delete(ctrl);
+    }
+  });
+  if (g !== generation || state.search !== S) return;
+  per.more = false;
+  per.feedErrors = errors.map(({ f, msg }) => ({ key: f.key, name: f.name, msg }));
+  per.embedUsers = embeds.map(f => f.key);
+  per.embed = false;
+  if (!per.items.length && embeds.length) { per.state = 'done'; per.embedFeed = true; }
+  else if (!per.items.length && errors.length) { per.state = 'error'; per.error = errors[0].msg; }
+  else per.state = 'done';
+  autoTab();
+  recompute();
+  notify();
+}
+
+let badgeAt = {};
+/**
+ * Home screen: how many new posts the subscriptions have (nothing is marked as seen). At most every
+ * 15 minutes per mode; the posts are kept for the feed opened just after.
+ */
+export async function refreshFeedBadge({ force = false } = {}) {
+  const m = mode();
+  const follows = followsOf(m);
+  if (!follows.length) { state.feedNew = { ...state.feedNew, [m]: 0 }; return; }
+  if (!force && badgeAt[m] && Date.now() - badgeAt[m] < 15 * 60 * 1000) return;
+  badgeAt[m] = Date.now();
+  let total = 0;
+  await mapLimit(follows, 2, async f => {
+    try {
+      const got = await fetchFollow(f, AbortSignal.timeout ? AbortSignal.timeout(20000) : undefined);
+      if (!got.embed) total += countNew(followKey(f.src, f.key), got.items.filter(it => fitsMode(it, m)));
+    } catch { /* counted next time */ }
+  });
+  if (mode() !== m) return;
+  state.feedNew = { ...state.feedNew, [m]: total };
+  notify();
+}
+
+export function forgetFeedCache() {
+  feedCache.clear();
+  badgeAt = {};
+}
+
+// ---- session (iOS closes web apps it needs memory for; SearchX comes back where it was) -----------
+
+const PER_KEEP = 600;
+const OTHER_TAB_KEEP = 150;
+
+/** What is needed to show the search again (results included, the tab shown first). */
+export function snapshotSearch(S = state.search) {
+  if ((!S.query && !S.feed) || S.notice || S.redirect) return null;
+  const per = {};
+  for (const [src, p] of Object.entries(S.per)) {
+    const keep = src === S.tab ? PER_KEEP : OTHER_TAB_KEEP;
+    if (p.state === 'loading' || p.items.length > keep) { per[src] = { state: 'retry' }; continue; }
+    per[src] = {
+      state: p.state, items: p.items, page: p.page, more: p.more, cursor: p.cursor, error: p.error, tags: p.tags,
+      profile: p.profile, via: p.via, embed: p.embed, hidden: p.hidden, embedUsers: p.embedUsers, embedFeed: p.embedFeed
+    };
+  }
+  return {
+    query: S.query, text: S.text, mode: S.mode, sent: S.sent, words: S.words, minus: S.minus, tab: S.tab, tabChosen: S.tabChosen,
+    feed: S.feed, sources: S.sources, xKind: S.xKind, selectedCreators: S.selectedCreators, per
+  };
+}
+
+/** Shows a saved search again; sites that were still loading are asked again. */
+export function restoreSearch(saved) {
+  if (!saved || saved.mode !== mode()) return false;
+  abortAll();
+  const g = ++generation;
+  const S = { ...emptySearch(), ...saved, per: {}, loading: false, loadingMore: false, seen: seenIds() };
+  const retry = [];
+  for (const [src, p] of Object.entries(saved.per || {})) {
+    if (!SOURCES[src]) continue;
+    if (p.state === 'retry') { S.per[src] = newPer(); retry.push(src); } else S.per[src] = { ...newPer(), ...p };
+  }
+  if (!Object.keys(S.per).length) return false;
+  state.search = S;
+  recompute();
+  if (retry.length) {
+    if (S.feed) {
+      S.loading = true;
+      Promise.all(retry.map(src => fetchFeedSource(g, src, false))).then(() => { if (g === generation) { S.loading = false; notify(); } });
+    } else {
+      for (const src of retry) fetchOne(g, src, 1);
+    }
+  }
+  notify();
+  return true;
+}
+
+// ---- shortcuts ----------------------------------------------------------------------------------
+
+/** A pinned search: its filters, then the search on its site. */
+export function openPin(pin, patch = {}) {
+  if (Object.keys(patch).length) {
+    state.filters = { ...state.filters, ...patch };
+    save('filters', state.filters);
+  }
+  runSearch(pin.q, { tab: pin.tab || null });
 }

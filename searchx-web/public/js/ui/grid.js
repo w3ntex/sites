@@ -3,12 +3,39 @@ import { Icon } from './icons.js';
 import { SourceBadge, Thumb, useLongPress, cx } from './common.js';
 import { SOURCES } from '../config.js';
 import { duration, compact, ago } from '../lib/format.js';
-import { state } from '../state.js';
+import { state, notify } from '../state.js';
+import { isOffline } from '../lib/offline.js';
 
-function badgeText(it) {
+export function badgeText(it) {
   if (it.type === 'gif') return 'GIF';
   if (it.type === 'image') return 'IMG';
   return duration(it.dur) || 'VIDÉO';
+}
+
+// ---- blurred thumbnails (2.8): a first touch shows the picture, the next one opens it -------------
+
+const revealed = new Set();
+
+export function isBlurred(id) {
+  return Boolean(state.settings.blurThumbs) && !revealed.has(id);
+}
+
+export function reveal(id) {
+  revealed.add(id);
+  notify();
+}
+
+/** Click handler that reveals a blurred thumbnail first. */
+export function revealThen(id, open) {
+  return e => {
+    if (isBlurred(id)) { e?.preventDefault?.(); reveal(id); return; }
+    open(e);
+  };
+}
+
+/** Eye shown over a blurred thumbnail. */
+export function BlurHint({ id }) {
+  return isBlurred(id) ? html`<span class="blur-hint" aria-hidden="true"><${Icon} name="eye" size=${18} /></span>` : null;
 }
 
 // One shared observer for every animated preview in the grid.
@@ -44,26 +71,39 @@ function Preview({ item }) {
   </div>`;
 }
 
-export function Card({ item, onOpen, onLongPress, layout = 'grid2', watched = false }) {
-  const press = useLongPress(() => onLongPress(item), () => onOpen(item));
+export function Card({ item, onOpen, onLongPress, layout = 'grid2', watched = false, selecting = false, selected = false }) {
+  const blurred = isBlurred(item.id);
+  const press = useLongPress(
+    () => { if (!selecting) onLongPress(item); },
+    () => {
+      if (selecting) { onOpen(item); return; }
+      if (blurred) { reveal(item.id); return; }
+      onOpen(item);
+    }
+  );
   const src = SOURCES[item.src];
   const fav = state.favorites.some(f => f.id === item.id);
-  const preview = state.settings.previews && item.preview && layout !== 'list';
+  const kept = isOffline(item.id);
+  const preview = state.settings.previews && item.preview && layout !== 'list' && !blurred && !selecting;
   const meta = item.views != null
     ? html`<${Icon} name="eye" size=${11} />${compact(item.views)}`
     : item.likes != null ? html`<${Icon} name="heart" size=${11} />${compact(item.likes)}`
       : item.src === 'x' && item.date ? html`<${Icon} name="clock" size=${11} />${ago(item.date)}` : null;
-  return html`<article class=${cx('card', `c-${layout}`, watched && 'watched')} ...${press}>
+  return html`<article class=${cx('card', `c-${layout}`, watched && 'watched', blurred && 'blurred', selecting && 'selecting', selected && 'selected')} ...${press}>
     <div class="card-thumb">
       <${Thumb} src=${item.thumb} fallback=${item.thumb2} alt="" />
       ${preview && html`<${Preview} item=${item} />`}
+      ${blurred && html`<span class="blur-hint" aria-hidden="true"><${Icon} name="eye" size=${18} /></span>`}
       <${SourceBadge} src=${item.src} small />
-      ${item.type === 'video' && item.h >= 720 && html`<span class="badge-q">${item.h >= 2160 ? '4K' : 'HD'}</span>`}
+      ${item.type === 'video' && item.h >= 720 && !selecting && html`<span class="badge-q">${item.h >= 2160 ? '4K' : 'HD'}</span>`}
       <span class="badge-left">
+        ${item.isNew && html`<span class="badge-new">Nouveau</span>`}
         ${fav && html`<span class="badge-fav"><${Icon} name="heartFill" size=${12} /></span>`}
+        ${kept && html`<span class="badge-off" title="Gardé hors ligne"><${Icon} name="offline" size=${11} stroke=${2.4} /></span>`}
         ${watched && html`<span class="badge-seen">Vu</span>`}
       </span>
       <span class=${cx('badge-dur', item.type !== 'video' && 'accent')}>${badgeText(item)}</span>
+      ${selecting && html`<span class=${cx('sel-check', selected && 'on')} aria-hidden="true">${selected ? html`<${Icon} name="check" size=${14} stroke=${3} />` : null}</span>`}
     </div>
     ${layout !== 'grid3' && html`<div class="card-body">
       <h4 class="card-title">${item.title}</h4>
@@ -82,7 +122,8 @@ export function useWatchedSet() {
   return useMemo(() => new Set(h.map(e => e.item.id)), [h.length, h[0]?.hid]);
 }
 
-export function Grid({ items, onOpen, onLongPress, footer = null, onEndReached = null, layout }) {
+/** selected: a Set of ids while selecting (multi-select, 2.8); onOpen then toggles. */
+export function Grid({ items, onOpen, onLongPress, footer = null, onEndReached = null, layout, selected = null }) {
   const sentinel = useRef(null);
   const lay = layout || state.settings.layout || 'grid2';
   const watched = useWatchedSet();
@@ -97,6 +138,7 @@ export function Grid({ items, onOpen, onLongPress, footer = null, onEndReached =
   return html`<div>
     <div class=${cx('grid', `l-${lay}`)}>
       ${items.map(it => html`<${Card} key=${it.id} item=${it} layout=${lay} watched=${watched.has(it.id)}
+        selecting=${Boolean(selected)} selected=${Boolean(selected?.has(it.id))}
         onOpen=${onOpen} onLongPress=${onLongPress} />`)}
     </div>
     <div ref=${sentinel} class="sentinel"></div>
@@ -120,8 +162,9 @@ export function Strip({ title, jp = null, items, onOpen, action = null }) {
   return html`<section class="strip">
     <header><h3 data-jp=${jp}>${title}</h3>${action}</header>
     <div class="strip-row">
-      ${items.map(it => html`<button type="button" class="strip-card" key=${it.id} onClick=${() => onOpen(it)}>
+      ${items.map(it => html`<button type="button" class=${cx('strip-card', isBlurred(it.id) && 'blurred')} key=${it.id} onClick=${revealThen(it.id, () => onOpen(it))}>
         <span class="strip-thumb"><${Thumb} src=${it.thumb} fallback=${it.thumb2} />
+          <${BlurHint} id=${it.id} />
           <span class=${cx('badge-dur', it.type !== 'video' && 'accent')}>${badgeText(it)}</span>
           <${SourceBadge} src=${it.src} small /></span>
         <span class="strip-title">${it.title}</span>

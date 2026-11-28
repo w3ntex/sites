@@ -7,11 +7,18 @@ import { state, closeSheet, openSheet, toast, notify, updateSettings } from '../
 import { SOURCES, SOURCE_ORDER, MEDIA_OPTIONS, DUR_OPTIONS, HD_OPTIONS, SORT_OPTIONS, LAYOUTS, siteSearchUrl, modeOf, modeSources, xAppUrl } from '../config.js';
 import {
   setFilters, resetFilters, toggleCreator, clearCreators, showOnlyCreator, retrySource, runSearch, disableSources,
-  isFollowing, toggleFollow
+  isFollowing, toggleFollow, setHideSeen
 } from '../search.js';
-import { toggleFavorite, isFavorite, addToPlaylist, createPlaylist, playlistsOf } from '../library.js';
+import { toggleFavorite, isFavorite, addToPlaylist, addManyToPlaylist, createPlaylist, playlistsOf } from '../library.js';
 import { downloadUrl } from '../api.js';
 import { haptic } from '../lib/haptics.js';
+import { relatedQuery } from '../related.js';
+import { isFollowed, toggleFollowOf, followsOf, followName, FOLLOW_LABEL } from '../follows.js';
+import { hideItem, hideCreator, isCreatorHidden, addExcludedWord, removeExcludedWord, unhideCreator, clearHiddenItems } from '../content.js';
+import { isOffline, canKeepOffline, keepOffline, removeOffline } from '../lib/offline.js';
+import { pinFor, togglePin } from '../pins.js';
+import { SeriesSheet } from './series.js';
+import { AliveSheet } from './alive.js';
 
 /** Single-choice list (filters, lock delay…). */
 function OptionsSheet({ title, options, value, onPick }) {
@@ -89,12 +96,22 @@ function ItemActionsSheet({ item }) {
   const dl = downloadUrl(item);
   const xUser = item.src === 'x' ? (item.user || String(item.by?.[0] || '').replace(/^@/, '')) : null;
   const following = xUser && isFollowing(xUser);
+  const related = relatedQuery(item);
+  const creator = item.by?.[0] ? String(item.by[0]) : (xUser ? `@${xUser}` : '');
+  const kept = isOffline(item.id);
+  const job = state.jobs[item.id];
   const share = async () => {
     try {
       if (navigator.share) await navigator.share({ url: item.url });
       else { await navigator.clipboard.writeText(item.url); toast('Lien copié'); }
     } catch { /* cancelled */ }
   };
+  const go = (fn, close) => { state.viewer = null; state.tab = 'search'; close(); fn(); };
+  // Follow (2.8): a RedGIFs creator, a Danbooru artist, an Hstream series.
+  const follow = item.src === 'redgifs' && item.by?.[0] ? { src: 'redgifs', key: item.by[0], label: `${item.by[0]} sur RedGIFs`, thumb: item.thumb }
+    : item.src === 'danbooru' && item.by?.[0] ? { src: 'danbooru', key: item.by[0], label: `l'artiste ${item.by[0]}`, thumb: item.thumb }
+      : item.src === 'hstream' && item.by?.[0] ? { src: 'hstream', key: item.by[0], label: `la série ${item.by[0]}`, thumb: item.thumb } : null;
+  const followed = follow && isFollowed(follow.src, follow.key);
   return html`<${Sheet} title=${null} onClose=${closeSheet}>${close => html`
     <div class="action-head">
       <div class="action-thumb"><${Thumb} src=${item.thumb} fallback=${item.thumb2} /></div>
@@ -110,7 +127,10 @@ function ItemActionsSheet({ item }) {
       <button type="button" class="action" onClick=${() => openSheet('playlist', { item })}>
         <${Icon} name="listPlus" /><span>Ajouter à une playlist…</span>
       </button>
-      ${xUser ? html`<button type="button" class="action" onClick=${() => { state.viewer = null; state.tab = 'search'; close(); runSearch(`@${xUser}`); }}>
+      ${related && html`<button type="button" class="action" onClick=${() => go(() => runSearch(related, { tab: item.src }), close)}>
+        <${Icon} name="wand" /><span>Plus comme ça</span>
+      </button>`}
+      ${xUser ? html`<button type="button" class="action" onClick=${() => go(() => runSearch(`@${xUser}`), close)}>
           <${Icon} name="at" /><span>Voir le compte @${xUser}</span>
         </button>
         <button type="button" class="action" onClick=${() => { toast(toggleFollow({ user: xUser }) ? `@${xUser} suivi` : `@${xUser} n'est plus suivi`); close(); }}>
@@ -123,6 +143,22 @@ function ItemActionsSheet({ item }) {
         onClick=${() => { showOnlyCreator(name); state.viewer = null; state.tab = 'search'; close(); }}>
         <${Icon} name="user" /><span>Seulement ${name}</span>
       </button>`)}
+      ${item.src === 'redgifs' && item.by?.[0] && html`<button type="button" class="action" onClick=${() => go(() => runSearch(`@${item.by[0]}`, { tab: 'redgifs' }), close)}>
+        <${Icon} name="user" /><span>Tout de ${item.by[0]}</span>
+      </button>`}
+      ${item.src === 'hstream' && item.by?.[0] && html`<button type="button" class="action" onClick=${() => openSheet('series', { name: item.by[0], from: item })}>
+        <${Icon} name="stack" /><span>Tous les épisodes de la série</span>
+      </button>`}
+      ${follow && html`<button type="button" class="action" onClick=${() => {
+        const on = toggleFollowOf(follow.src, follow.key, { name: follow.key, thumb: follow.thumb });
+        toast(on ? 'Ajouté à tes abonnements (Accueil)' : 'Retiré de tes abonnements');
+        close();
+      }}><${Icon} name=${followed ? 'userCheck' : 'userPlus'} /><span>${followed ? `Ne plus suivre ${follow.label}` : `Suivre ${follow.label}`}</span></button>`}
+      ${kept ? html`<button type="button" class="action" onClick=${() => { removeOffline(item.id); toast('Retiré du hors-ligne'); close(); }}>
+          <${Icon} name="trash" /><span>Retirer du hors-ligne</span></button>`
+        : job != null ? html`<div class="action static"><${Spinner} size=${18} /><span>Mise hors ligne… ${Math.round(job * 100)} %</span></div>`
+          : canKeepOffline(item) ? html`<button type="button" class="action" onClick=${() => { keepOffline(item); close(); }}>
+            <${Icon} name="offline" /><span>Garder hors ligne (dans l'app)</span></button>` : null}
       ${dl && html`<a class="action" href=${dl} download onClick=${() => { toast('Téléchargement…'); close(); }}>
         <${Icon} name="download" /><span>Télécharger le fichier</span>
       </a>`}
@@ -132,25 +168,36 @@ function ItemActionsSheet({ item }) {
       <a class="action" href=${item.url} target="_blank" rel="noopener noreferrer" onClick=${() => close()}>
         <${Icon} name="external" /><span>Ouvrir sur ${SOURCES[item.src]?.name || 'le site'}</span>
       </a>
+    </div>
+    <div class="actions danger-actions">
+      <button type="button" class="action" onClick=${() => { close(); hideItem(item); }}>
+        <${Icon} name="eyeOff" /><span>Pas intéressé (masquer)</span>
+      </button>
+      ${creator && !isCreatorHidden(creator) && html`<button type="button" class="action" onClick=${() => { close(); hideCreator(creator, item.src); }}>
+        <${Icon} name="ban" /><span>Masquer ${creator} partout</span>
+      </button>`}
     </div>`}<//>`;
 }
 
-function PlaylistSheet({ item }) {
+function PlaylistSheet({ item, items = null }) {
   const [name, setName] = useState('');
+  const many = items && items.length ? items : null;
+  const add = pid => (many ? addManyToPlaylist(pid, many) > 0 : addToPlaylist(pid, item));
   const create = close => {
     const p = createPlaylist(name);
-    addToPlaylist(p.id, item);
+    add(p.id);
+    if (many) state.selection = null;
     close();
   };
-  return html`<${Sheet} title="Ajouter à une playlist" onClose=${closeSheet}>${close => html`
+  return html`<${Sheet} title=${many ? `Ajouter ${many.length} élément${many.length > 1 ? 's' : ''} à une playlist` : 'Ajouter à une playlist'} onClose=${closeSheet}>${close => html`
     <form class="inline-form" onSubmit=${e => { e.preventDefault(); if (name.trim()) create(close); }}>
       <input type="text" placeholder="Nouvelle playlist" value=${name} onInput=${e => setName(e.currentTarget.value)} maxlength="60" />
       <button type="submit" class="btn small" disabled=${!name.trim()}>Créer</button>
     </form>
     <div class="options">
       ${playlistsOf().map(p => {
-        const has = p.items.some(i => i.id === item.id);
-        return html`<button type="button" key=${p.id} class=${cx('option', has && 'on')} onClick=${() => { if (addToPlaylist(p.id, item)) close(); }}>
+        const has = !many && p.items.some(i => i.id === item.id);
+        return html`<button type="button" key=${p.id} class=${cx('option', has && 'on')} onClick=${() => { if (add(p.id) || many) close(); }}>
           <span class="pl-cover"><${Thumb} src=${p.items[0]?.thumb} /></span>
           <span class="grow">${p.name}<small>${p.items.length} élément${p.items.length > 1 ? 's' : ''}</small></span>
           ${has && html`<${Icon} name="check" size=${20} />`}
@@ -249,6 +296,109 @@ function XAccountsSheet() {
     <p class="sheet-hint">Les comptes suivis s'affichent sur l'accueil du mode porno. Tout reste sur ce téléphone.</p>`}<//>`;
 }
 
+/** "…" of the results bar (2.8): pin, already seen, blur, follow, series, hidden content. */
+function ResultsMenuSheet() {
+  const S = state.search;
+  const s = state.settings;
+  const per = S.per[S.tab];
+  const pinned = Boolean(S.query && pinFor(S.query));
+  // What this tab's search can follow: a RedGIFs creator (@name), a Rule34 / Danbooru tag.
+  const at = /^@([\w.-]{2,40})$/.exec(S.text || '');
+  const tag = (S.tab === 'rule34' || S.tab === 'danbooru') && per?.tags?.length === 1 ? per.tags[0] : null;
+  const follow = S.feed ? null : S.tab === 'redgifs' && at ? { src: 'redgifs', key: at[1], label: `@${at[1]} sur RedGIFs` }
+    : tag ? { src: S.tab, key: tag, label: `le tag « ${tag.replace(/_/g, ' ')} » (${SOURCES[S.tab].name})` } : null;
+  const followed = follow && isFollowed(follow.src, follow.key);
+  const toggle = (label, on, fn, icon) => html`<div class="option static">
+    <${Icon} name=${icon} size=${20} /><span class="grow">${label}</span>
+    <${Switch} checked=${on} onChange=${fn} label=${label} /></div>`;
+  return html`<${Sheet} title="Options des résultats" onClose=${closeSheet}>${close => html`
+    <div class="options">
+      ${!S.feed && S.query && html`<button type="button" class=${cx('option', pinned && 'on')} onClick=${() => { haptic(); togglePin(); close(); }}>
+        <${Icon} name=${pinned ? 'pinFill' : 'pin'} size=${20} /><span class="grow">${pinned ? 'Retirer de l’accueil' : 'Épingler sur l’accueil'}<small>Les mots, le site et les filtres, en un geste</small></span></button>`}
+      ${follow && html`<button type="button" class=${cx('option', followed && 'on')} onClick=${() => {
+        haptic();
+        const on = toggleFollowOf(follow.src, follow.key, { name: follow.key, thumb: S.results[0]?.thumb || '' });
+        toast(on ? 'Ajouté à tes abonnements (Accueil)' : 'Retiré de tes abonnements');
+        close();
+      }}><${Icon} name=${followed ? 'userCheck' : 'userPlus'} size=${20} /><span class="grow">${followed ? `Ne plus suivre ${follow.label}` : `Suivre ${follow.label}`}<small>Ses nouveautés dans tes abonnements</small></span></button>`}
+      ${toggle('Masquer les déjà vus', Boolean(s.hideSeen), v => { setHideSeen(v); updateSettings({ hideSeen: v }); }, 'eyeOff')}
+      ${toggle('Flouter les miniatures', Boolean(s.blurThumbs), v => updateSettings({ blurThumbs: v }), 'eye')}
+      ${S.tab === 'hstream' && toggle('Une carte par série', Boolean(s.hsGroup), v => updateSettings({ hsGroup: v }), 'stack')}
+      <button type="button" class="option" onClick=${() => { haptic(); openSheet('hidden'); }}>
+        <${Icon} name="ban" size=${20} /><span class="grow">Contenu masqué…<small>Mots exclus, créateurs et résultats masqués</small></span>
+        <${Icon} name="chevronRight" size=${18} /></button>
+    </div>
+    <p class="sheet-hint">Astuce : « -mot » dans la recherche exclut un mot (ex. « milf -anal »).</p>`}<//>`;
+}
+
+/** Subscriptions of the mode (2.8): X accounts, RedGIFs creators, tags, series. */
+function FollowsSheet() {
+  const mode = modeOf(state.settings);
+  const list = followsOf(mode);
+  const groups = modeSources(mode).filter(src => src === 'x' || FOLLOW_LABEL[src]).map(src => [src, list.filter(f => f.src === src)]).filter(([src, l]) => l.length || src === 'x' && mode === 'porn');
+  const remove = f => {
+    haptic();
+    if (f.src === 'x') toggleFollow({ user: f.key });
+    else toggleFollowOf(f.src, f.key);
+  };
+  return html`<${Sheet} title="Abonnements" onClose=${closeSheet} tall>${close => html`
+    ${!list.length && html`<p class="sheet-text">Rien de suivi dans ce mode. ${mode === 'porn'
+      ? 'Suis un compte X (@nom), ou un créateur RedGIFs depuis le menu d’un résultat (appui long).'
+      : 'Suis une série Hstream, un artiste Danbooru ou un tag Rule34 depuis le menu d’un résultat (appui long) ou le bouton « … » des résultats.'}</p>`}
+    ${groups.map(([src, l]) => html`<div class="follow-group" key=${src}>
+      <h4 class="follow-head"><${SourceBadge} src=${src} small /> ${FOLLOW_LABEL[src] || SOURCES[src].name}
+        ${src === 'x' && html`<button type="button" class="text-btn" onClick=${() => openSheet('xaccounts')}>Ajouter</button>`}</h4>
+      <div class="options">
+        ${l.map(f => html`<div class="option static" key=${`${f.src}:${f.key}`}>
+          <span class="xavatar small">${f.thumb ? html`<${Thumb} src=${f.thumb} />` : html`<${Icon} name=${f.src === 'hstream' ? 'stack' : f.src === 'x' || f.src === 'redgifs' ? 'user' : 'tag'} size=${16} />`}</span>
+          <button type="button" class="grow xacc-open" onClick=${() => {
+            close(); state.tab = 'search';
+            if (f.src === 'hstream') setTimeout(() => openSheet('series', { name: f.key }), 240);
+            else runSearch(f.src === 'x' || f.src === 'redgifs' ? `@${f.key}` : f.key.replace(/_/g, ' '), { tab: f.src });
+          }}>${followName(f)}<small>${SOURCES[f.src]?.name}</small></button>
+          <button type="button" class="icon-btn subtle" aria-label=${`Ne plus suivre ${followName(f)}`} onClick=${() => remove(f)}><${Icon} name="x" size=${16} /></button>
+        </div>`)}
+        ${!l.length && html`<p class="muted center pad">Aucun compte suivi.</p>`}
+      </div>
+    </div>`)}
+    <p class="sheet-hint">Les nouveautés arrivent dans Accueil → Abonnements, un onglet par site. Tout reste sur ce téléphone${state.settings.push ? ' (et sur ton serveur, pour les notifications)' : ''}.</p>`}<//>`;
+}
+
+/** Réglages → Contenu masqué (2.8). */
+function HiddenSheet() {
+  const [word, setWord] = useState('');
+  const b = state.blocked;
+  const add = () => {
+    const w = word.trim();
+    if (!w) return;
+    haptic();
+    if (addExcludedWord(w)) toast(`« ${w} » exclu de toutes les recherches`);
+    setWord('');
+  };
+  return html`<${Sheet} title="Contenu masqué" onClose=${closeSheet} tall>${close => html`
+    <p class="sheet-text">Les résultats qui contiennent ces mots (titre, tags, créateur) ne s'affichent plus, dans toutes les recherches. Pour une seule recherche : « -mot » (ex. « milf -anal »).</p>
+    <form class="inline-form" onSubmit=${e => { e.preventDefault(); add(); }}>
+      <input type="text" placeholder="Mot à exclure" value=${word} onInput=${e => setWord(e.currentTarget.value)} maxlength="40"
+        autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done" />
+      <button type="submit" class="btn small" disabled=${!word.trim()}>Exclure</button>
+    </form>
+    ${b.words.length ? html`<div class="chips wrap">${b.words.map(w => html`<button type="button" key=${w} class="chip small" onClick=${() => { haptic(); removeExcludedWord(w); }}>
+      -${w}<${Icon} name="x" size=${12} /></button>`)}</div>` : null}
+    <h4 class="follow-head">Créateurs masqués</h4>
+    <div class="options">
+      ${b.creators.map(c => html`<div class="option static" key=${c.key}>
+        <${Icon} name="ban" size=${18} /><span class="grow">${c.name}${c.src && SOURCES[c.src] ? html`<small>${SOURCES[c.src].name}</small>` : null}</span>
+        <button type="button" class="text-btn" onClick=${() => { haptic(); unhideCreator(c.key); }}>Réafficher</button>
+      </div>`)}
+      ${!b.creators.length && html`<p class="muted center pad">Aucun. Menu d'un résultat (appui long) → « Masquer … partout ».</p>`}
+    </div>
+    <h4 class="follow-head">Résultats masqués</h4>
+    <div class="options">
+      <div class="option static"><${Icon} name="eyeOff" size=${18} /><span class="grow">${b.items.length} résultat${b.items.length > 1 ? 's' : ''} « Pas intéressé »</span>
+        ${b.items.length ? html`<button type="button" class="text-btn" onClick=${() => { haptic(); clearHiddenItems(); toast('Tout est réaffiché'); }}>Tout réafficher</button>` : null}</div>
+    </div>`}<//>`;
+}
+
 function FiltersSheet({ target = 'current' }) {
   const isDefault = target === 'default';
   const f = isDefault ? state.defaultFilters : state.filters;
@@ -302,7 +452,12 @@ export function SheetHost() {
     case 'sources': return html`<${SourcesSheet} />`;
     case 'creators': return html`<${CreatorsSheet} />`;
     case 'item': return html`<${ItemActionsSheet} key=${s.item.id} item=${s.item} />`;
-    case 'playlist': return html`<${PlaylistSheet} key=${`pl-${s.item.id}`} item=${s.item} />`;
+    case 'playlist': return html`<${PlaylistSheet} key=${s.items ? 'pl-many' : `pl-${s.item.id}`} item=${s.item} items=${s.items} />`;
+    case 'resultsMenu': return html`<${ResultsMenuSheet} />`;
+    case 'follows': return html`<${FollowsSheet} />`;
+    case 'hidden': return html`<${HiddenSheet} />`;
+    case 'series': return html`<${SeriesSheet} key=${s.name} name=${s.name} from=${s.from} />`;
+    case 'alive': return html`<${AliveSheet} />`;
     case 'confirm': return html`<${ConfirmSheet} ...${s} />`;
     case 'prompt': return html`<${PromptSheet} key=${s.title} ...${s} />`;
     case 'sourceError': return html`<${SourceErrorSheet} src=${s.src} />`;

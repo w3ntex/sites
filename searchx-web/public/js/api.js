@@ -8,7 +8,7 @@ import { redditUrls, parseRedditListing, mergeRedditResults } from './shared/red
 import {
   epornerSearchUrl, parseEporner, epornerMore, pullpushUrl, parsePullPush,
   danbooruTags, danbooruPostsUrl, parseDanbooru, danbooruMore,
-  redgifsRelayUrl, parseRedGifs, redgifsMore
+  redgifsRelayUrl, parseRedGifs, redgifsMore, redgifsUserOf
 } from './shared/apis.js';
 import { isItemAllowed, isQueryAllowed } from './shared/safety.js';
 import { isStrictSource } from './config.js';
@@ -49,7 +49,7 @@ export function resetDirect() {
   save('direct', direct);
 }
 
-function headers() {
+export function headers() {
   const s = state.settings;
   const h = { Accept: 'application/json' };
   if (s.r34key) h['x-r34-key'] = s.r34key;
@@ -65,10 +65,10 @@ function withTimeout(signal, ms) {
   return AbortSignal.any ? AbortSignal.any([signal, t]) : signal;
 }
 
-async function getJSON(url, signal) {
+export async function getJSON(url, signal, init = {}) {
   let res;
   try {
-    res = await fetch(url, { headers: headers(), signal });
+    res = await fetch(url, { ...init, headers: { ...headers(), ...(init.headers || {}) }, signal });
   } catch (e) {
     if (signal?.aborted) throw e;
     throw new Error(navigator.onLine === false ? 'Pas de connexion Internet.' : 'Serveur SearchX injoignable.');
@@ -144,7 +144,10 @@ async function redgifsRelay(p, signal) {
   let body = null;
   try { body = await res.json(); } catch { /* not JSON */ }
   if (!res.ok || !body) {
-    const e = new Error(body?.error ? `Relais RedGIFs : ${body.error}` : `Relais RedGIFs injoignable (${res.status}).`);
+    // A relay deployed before 2.8 only knows word searches.
+    const old = res.status === 400 && redgifsUserOf(p.q);
+    const e = new Error(old ? 'mets à jour le relais RedGIFs pour voir les créateurs (Vercel → Redeploy).'
+      : body?.error ? `Relais RedGIFs : ${body.error}` : `Relais RedGIFs injoignable (${res.status}).`);
     e.status = res.status;
     throw e;
   }
@@ -244,6 +247,7 @@ async function workerSearch(src, params, signal) {
   if (params.cursor) p.set('cursor', params.cursor);
   if (params.scope) p.set('scope', params.scope);
   if (params.fresh) p.set('fresh', '1');
+  if (params.not?.length) p.set('not', params.not.join(',').slice(0, 300));
   const body = await getJSON(`api/search?${p}`, signal);
   return { ...body, via: 'server' };
 }
@@ -263,12 +267,14 @@ export async function searchSource(src, input, signal) {
     // RedGIFs limits Cloudflare's servers (429) and only lets its own site call its API from a
     // browser. With the relay: results in the grid. Without it (or if it fails): RedGIFs' own
     // search page, shown inside the app and loaded by the phone itself.
-    if (!state.settings.rgRelay) return { ok: true, src, items: [], more: false, embed: true, via: 'embed' };
+    // "@name": that creator's posts (2.8), shown like a search.
+    const user = redgifsUserOf(params.q);
+    if (!state.settings.rgRelay) return { ok: true, src, items: [], more: false, embed: true, via: 'embed', user };
     try {
-      return finish(src, await redgifsRelay(params, signal), 'relay', drawn);
+      return { ...finish(src, await redgifsRelay(params, signal), 'relay', drawn), user };
     } catch (e) {
       if (signal?.aborted) throw e;
-      return { ok: true, src, items: [], more: false, embed: true, via: 'embed', relayError: e.message };
+      return { ok: true, src, items: [], more: false, embed: true, via: 'embed', relayError: e.message, user };
     }
   }
   const fn = DIRECT[src];
@@ -336,3 +342,27 @@ export function downloadUrl(item) {
   if (state.settings.accessKey) p.set('k', state.settings.accessKey);
   return `api/dl?${p}`;
 }
+
+/** JSON request to the SearchX server with a body (backups, notifications). */
+export async function sendJSON(url, method, body, signal = null) {
+  return getJSON(url, withTimeout(signal, 20000), {
+    method, body: body == null ? undefined : JSON.stringify(body), headers: { 'Content-Type': 'application/json' }
+  });
+}
+
+/**
+ * Is a saved result still online? 'alive', 'dead' (the site says it was removed) or 'unknown'
+ * (no clear answer: blocked, timeout…). Checked by the server (Favoris → Vérifier).
+ */
+export async function checkAlive(item, signal) {
+  const p = new URLSearchParams({ src: item.src || '', url: item.url || '' });
+  const media = item.full || item.media;
+  if (media && /^https:/.test(media)) p.set('media', media);
+  if (item.thumb && /^https:/.test(item.thumb)) p.set('thumb', item.thumb);
+  if (item.user) p.set('user', item.user);
+  if (item.tweet) p.set('tweet', item.tweet);
+  const body = await getJSON(`api/alive?${p}`, withTimeout(signal, 15000));
+  return body.state === 'dead' || body.state === 'alive' ? body.state : 'unknown';
+}
+
+export { withTimeout };

@@ -17,6 +17,52 @@ The app then calls the relay straight from the phone, and the Worker is only a f
 
 ## Features
 
+**v2.8.0 (twenty additions):**
+
+*Never losing anything*
+* **Back where you were.** iOS closes web apps whose memory it needs, often in the background. The search (results included), the site tab, the scroll position and the item open in the viewer (with its time) are kept on the phone (`lib/session.js`) and come back at the next launch, for 12 hours. With a lock, the viewer only opens again after the unlock, paused.
+* **Online backup, encrypted on the phone** (Réglages → Données → Sauvegarde en ligne, `lib/backup.js`).
+  * Favorites, playlists, history, followed accounts, subscriptions, pins and hidden content are gzipped, then encrypted with AES-256-GCM. The key comes from the user's password (PBKDF2-SHA-256, 210,000 rounds, salted with the backup's code).
+  * The server keeps unreadable bytes named by a random 120-bit code (`ABCD-EFGH-…`), in a new Durable Object `Vault` (binding `BACKUP`). It also keeps the SHA-256 of a password check derived on the phone: reading, replacing or deleting needs the password.
+  * Restoring takes the code + the password, after reinstalling, changing the icon or on another iPhone. Automatic backup after changes (every 3 minutes at most) and once a day.
+
+*Following and discovering*
+* **Subscriptions feed** (Accueil → Abonnements): the latest posts of everything followed, one tab per site like any search, "Nouveau" on what appeared since the last visit, and the count on the home screen.
+* **Following beyond X**: RedGIFs creators (`@name`, with a header and a "Suivre" button), Danbooru artists, Rule34 tags (an artist is a tag there: "…" of the results) and Hstream series. Each belongs to the mode it was followed in.
+  * RedGIFs creators: `/v2/users/<name>/search`. **The RedGIFs relay must be redeployed** on Vercel (Deployments → Redeploy) to know them (relay version 2, `user=`). Without the relay, the creator's page on redgifs.com is shown, as for searches.
+* **Notifications** (Réglages → Notifications, iOS 16.4+, app installed on the home screen).
+  * Every 15 minutes (cron in `wrangler.jsonc`), the server checks a few followed accounts in turn and sends a neutral notification: "3 nouveautés", never what the posts are, since it shows on the locked screen. At most one every 25 minutes. Tapping it opens the feed, after the unlock.
+  * Nothing to set up: the server makes its own VAPID keys (RFC 8292) the first time. Messages are encrypted for the phone (RFC 8291, aes128gcm; the tests check the RFC's own example byte for byte). New Durable Object `Push` (binding `PUSH`).
+  * To check for new posts, the server keeps this phone's push address and the list of what it follows (and the RedGIFs relay / Rule34 key if set).
+* **Tags you can tap, "Plus comme ça"**: the viewer shows the result's tags (generic and technical ones left out). A tap searches the tag on the same site. "Plus comme ça" searches the most telling tags: the character first on Danbooru, exact tags on the boorus (`related.js`).
+* **Hstream series**: episodes of a series together, the ones already opened ticked, "Reprendre : épisode N", "Épisode suivant" in the viewer, and a "one card per series" view (`series.js`).
+* **Pinned searches**: "…" of the results → Épingler. The words, the site and the filters are one tap away on the home screen; long press to unpin.
+
+*Choosing what you see* (`content.js`)
+* **Excluded words**: `milf -anal` leaves "anal" out of this search; Réglages → Contenu masqué leaves words out of every search. French words are excluded in English too ("-sodomie"). Rule34 gets them as negative tags and X as `-word`; everything else is filtered on the phone, whole words only ("anal" never hides "analysis").
+* **"Pas intéressé" and "Masquer … partout"** in a result's menu, with "Annuler" in the message. Everything is managed in Réglages → Contenu masqué.
+* **Masquer les déjà vus**: what was already opened stays out of the results. The results bar counts what is hidden ("3 exclus · 2 déjà vus").
+
+*Viewer*
+* **Enchaînement**: the next item starts at the end of a video, or after a few loops of a GIF (button in the time bar, Réglages → Lecture).
+* **Diaporama**: the button at the top of the viewer moves on every 3, 5 or 10 seconds on pictures, at the end on videos, with a progress bar. The same button, or the end of the list, stops it.
+* **Offline, inside the app**: a result's menu → "Garder hors ligne". The file comes through the SearchX server (same address, so the phone may read it) into IndexedDB, behind the app's lock, never in Photos. Favoris → Hors ligne lists them with the space used; the viewer plays the phone's copy even online (`lib/offline.js`).
+
+*Discretion*
+* **"Calculatrice" facade** (Réglages → Sécurité): the lock screen is a working calculator, like the iPhone's (`lib/calc.js`). The code then "=" opens SearchX. Face ID is a long press on "=" (acted on at the release: iOS starts Face ID only from a real gesture). A long press on the display leads to the usual lock screen ("Code oublié ?"). The app-switcher picture is the calculator too, and the loading screen stays black.
+* **Decoy code**: a second code that opens an empty SearchX (no favorites, history, subscriptions or backups). That profile is stored apart (`decoy.*`). Security settings changed there are undone at the next lock, and the X mailbox is not emptied into it.
+* **Blurred thumbnails**: blurred until touched (a first touch shows the picture, the next one opens it).
+* **Panic gesture**: three fingers on the screen, or the iPhone turned screen down, locks at once and silences everything (`lib/panic.js`).
+
+*Library*
+* **Multi-select** in Favoris and Historique: remove, add to a playlist or to the favorites at once.
+* **Check the favorites**: the server asks each site whether the result still exists (`GET /api/alive`). Only a clear "deleted" counts (404 / 410, X's "Tweet not found", a title saying the video was removed); anything unclear is kept. Nothing is removed without a tap.
+
+*Also*
+* The loading screen shows the chosen home-screen icon, not the SearchX logo.
+* Fix: a page coming in no longer keeps a transform on `<main>` (bars fixed at the bottom stay above the tab bar).
+* Tests: `test/v28.test.mjs` (exclusions, hidden content, subscriptions, series, pins, calculator, backup crypto and server, RFC 8291 example, VAPID, notification rounds, "still online" rules, session, decoy profile).
+
 **v2.7.8 (the video above the music):** Réglages → Musique → *Vidéo au-dessus de la musique*: Non / Léger / Moyen (default) / Fort. Also in the Musique tab's Spotify settings.
 * iOS gives web apps no way to lower another app's music. WebKit never asks for AVAudioSession's `duckOthers` option: "ambient" and "transient" both mix at full volume. The Spotify Web API can't set an iPhone's volume either (`supports_volume: false`, `VOLUME_CONTROL_DISALLOW`).
 * **Spotify playing on this iPhone: the video is raised instead** (`public/js/lib/boost.js`).
@@ -217,7 +263,7 @@ Set these in the Worker's **Settings → Variables and Secrets**:
 | `ACCESS_KEY` | If set, the API answers only clients that send this key (Réglages → Avancé → Serveur). |
 | `REDGIFS_TOKEN` | Your own RedGIFs bearer token. Otherwise a free temporary token is fetched automatically. |
 
-The Durable Objects `SpotifyHandoff` (binding `SPOTIFY_HANDOFF`) and `Mailbox` (binding `MAILBOX`) use SQLite storage, which is available on the free plan. Deploying `wrangler.jsonc` creates them, so there is nothing to set up.
+The Durable Objects `SpotifyHandoff` (binding `SPOTIFY_HANDOFF`), `Mailbox` (binding `MAILBOX`), `Vault` (binding `BACKUP`, online backups) and `Push` (binding `PUSH`, notifications) use SQLite storage, which is available on the free plan. Deploying `wrangler.jsonc` creates them (migration `v3` for the last two), along with the 15-minute cron trigger of the notifications, so there is nothing to set up.
 
 ### Alternative: GitHub Actions
 
@@ -240,4 +286,6 @@ npm run dev         # same, against the real sites
 * **Rule34** needs a free API key (rule34.xxx → My Account → Options → API Access Credentials).
 * **Downloads**: only direct files (RedGIFs, Rule34, Reddit) can be downloaded. Tube-site videos can't be saved.
 * **Spotify**: the remote needs Spotify Premium plus a developer app with the redirect URI `https://<your app>/api/spotify/callback`. Réglages → Musique → Spotify walks through it. Volume can't be changed remotely on an iPhone, so during videos SearchX raises the video above the music there instead (v2.7.8).
-* **Separate data**: an app installed on the home screen keeps its own data, separate from Safari's. Export a backup before reinstalling or changing the icon.
+* **Separate data**: an app installed on the home screen keeps its own data, separate from Safari's. Turn on the online backup (or export a file) before reinstalling or changing the icon.
+* **Notifications** need iOS 16.4 or later and the app installed on the home screen. The server checks a few followed accounts per round (every 15 minutes), so with many follows a new post can take an hour to be noticed. X is read through the same Nitter mirrors as searches.
+* **RedGIFs creators** need the relay redeployed (version 2); `?ping=1` on the relay says its version.

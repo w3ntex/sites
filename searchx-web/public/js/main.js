@@ -13,12 +13,32 @@ import { searchXUsers } from './api.js';
 import { xUserFromShared } from './shared/xshare.js';
 import { AUDIO_SESSION, startAudioPolicy } from './lib/audio.js';
 import { startDuck } from './lib/duck.js';
+import { restoreSession, startSession } from './lib/session.js';
+import { startAutoBackup } from './lib/backup.js';
+import { startPushSync } from './lib/push.js';
 
 applyTheme(state.settings.mode);
 applyInstallIcon(state.settings.installIcon);
 requestPersistence();
 
+// 2.8: back where the app was if iOS closed it (search, results, tab, scroll, viewer once unlocked).
+restoreSession();
+// Opened from a notification: the subscriptions feed, once unlocked.
+{
+  const p = new URLSearchParams(location.search);
+  if (p.get('feed') === '1') {
+    state.openFeed = true;
+    history.replaceState(null, '', location.pathname);
+  }
+}
+
 render(html`<${App} />`, document.getElementById('app'));
+startSession();
+startAutoBackup();
+startPushSync();
+navigator.serviceWorker?.addEventListener?.('message', e => {
+  if (e.data?.type === 'sx-open-feed') { state.openFeed = true; notify(); }
+});
 
 // Spotify remote: reads what plays (and finishes a sign-in coming back from Spotify).
 setServerHeaders(() => (state.settings.accessKey ? { 'x-sx-key': state.settings.accessKey } : {}));
@@ -41,7 +61,8 @@ const welcomeShared = async users => {
   else if (added.length > 1) toast(`${added.length} comptes ajoutés depuis X`);
   else if (users.length) toast(`@${users[0]} est déjà dans tes comptes X`);
 };
-startInbox({ headers: serverHeaders, onAccounts: welcomeShared });
+// Never collected in the decoy profile (they would go to it, and be gone from the real one).
+startInbox({ headers: serverHeaders, onAccounts: welcomeShared, enabled: () => !state.decoy });
 
 // Android (Web Share Target): "Partager → SearchX" opens the app with ?title=&text=&url=.
 {
@@ -63,7 +84,7 @@ health().then(h => {
   if (!h?.version || h.version === APP_VERSION) return;
   let done = null;
   try { done = sessionStorage.getItem('sx.updatedTo'); } catch { /* ignore */ }
-  if (done !== h.version && !state.search.query) {
+  if (done !== h.version && !state.search.query && !state.search.feed && !state.viewer && !state.pendingViewer) {
     try { sessionStorage.setItem('sx.updatedTo', h.version); } catch { /* ignore */ }
     location.reload();
     return;

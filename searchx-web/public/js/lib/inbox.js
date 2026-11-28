@@ -26,12 +26,13 @@ export function inboxAddUrl(origin = location.origin) {
 
 let headersFn = () => ({});
 let onUsers = async () => {};
+let enabledFn = () => true;
 let pulling = null;
 
 /** Takes the accounts waiting in the mailbox (once) and hands them to the app. */
 export function pullInbox() {
   const t = inboxToken(false);
-  if (!t) return Promise.resolve([]);
+  if (!t || !enabledFn()) return Promise.resolve([]);
   if (!pulling) {
     pulling = (async () => {
       try {
@@ -52,9 +53,10 @@ export function pullInbox() {
 
 let started = false;
 
-export function startInbox({ headers, onAccounts }) {
+export function startInbox({ headers, onAccounts, enabled = () => true }) {
   headersFn = headers;
   onUsers = onAccounts;
+  enabledFn = enabled;
   if (started || typeof document === 'undefined') return;
   started = true;
   const wake = () => { if (!document.hidden) pullInbox(); };

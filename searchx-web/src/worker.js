@@ -9,6 +9,10 @@
 //   GET /api/xusers?q=<text>              X accounts matching the text (to pick one to follow)
 //   GET /api/inbox/<token>/add | take      X accounts shared from the X app (see inbox.js)
 //   GET /api/spotify/callback | /api/spotify/poll   Spotify sign-in hand-over (see spotify.js)
+//   GET|PUT|DELETE /api/backup/<code>      encrypted online backup (see backup.js)
+//   GET /api/push/key, POST /api/push/subscribe | unsubscribe | test   notifications (see push.js)
+//   GET /api/alive?src=&url=&media=…      is a saved result still online (see alive.js)
+//   cron (every 15 minutes)               new posts of the subscriptions → notifications
 
 import { friendlyMessage, UpstreamError, MOBILE_UA } from './lib.js';
 import { isQueryAllowed, isItemAllowed } from '../public/js/shared/safety.js';
@@ -26,11 +30,15 @@ import * as danbooru from './sources/danbooru.js';
 import * as yandere from './sources/yandere.js';
 import { SpotifyHandoff, handleSpotifyCallback, handleSpotifyPoll } from './spotify.js';
 import { Mailbox, handleInbox } from './inbox.js';
+import { Vault, handleBackup } from './backup.js';
+import { Push, handlePush, runPush } from './push.js';
+import { handleAlive } from './alive.js';
 
-// Durable Object classes (wrangler.jsonc → durable_objects): Spotify sign-in hand-over, shared X accounts.
-export { SpotifyHandoff, Mailbox };
+// Durable Object classes (wrangler.jsonc → durable_objects): Spotify sign-in hand-over, shared X accounts,
+// online backups, notifications.
+export { SpotifyHandoff, Mailbox, Vault, Push };
 
-export const VERSION = '2.7.8';
+export const VERSION = '2.8.0';
 
 const SOURCES = { xvideos, xhamster, redtube, eporner, rule34, redgifs, reddit, x, hstream, r34video, danbooru, yandere };
 // Drawn content and unverified posts (X) get the strict minor-safety rules (see safety.js).
@@ -65,6 +73,13 @@ function withTimeout(promise, ms) {
 
 function pick(value, allowed, fallback) {
   return allowed.has(value) ? value : fallback;
+}
+
+/** "anal,big tits" → ['anal', 'big tits'] (letters, digits and a few signs; 12 words at most). */
+export function excludedWords(raw) {
+  return [...new Set(String(raw || '').toLowerCase().split(',')
+    .map(w => w.replace(/[^\p{L}\p{N} _'().!-]+/gu, '').replace(/\s+/g, ' ').trim())
+    .filter(w => w.length >= 2 && w.length <= 40))].slice(0, 12);
 }
 
 async function cached(request, keyUrl, ctx, compute, { fresh = false } = {}) {
@@ -108,6 +123,8 @@ async function handleSearch(request, url, env, ctx) {
     hd: pick(params.get('hd'), QUALITIES, 'any'),
     cursor: (params.get('cursor') || '').slice(0, 1000),
     scope,
+    // Words to leave out (2.8): sent to the sites that understand it (Rule34 tags, X search).
+    not: excludedWords(params.get('not')),
     env,
     request
   };
@@ -115,6 +132,7 @@ async function handleSearch(request, url, env, ctx) {
   // Cache key: the normalized query (+ whether Rule34 credentials were sent).
   const keyUrl = new URL('https://cache.searchx/search');
   for (const k of ['q', 'page', 'sort', 'media', 'dur', 'hd', 'cursor', 'scope']) keyUrl.searchParams.set(k, String(opts[k]));
+  if (opts.not.length) keyUrl.searchParams.set('not', opts.not.join(','));
   keyUrl.searchParams.set('src', src);
   if (src === 'rule34') keyUrl.searchParams.set('cred', request.headers.get('x-r34-key') ? '1' : '0');
 
@@ -195,8 +213,11 @@ async function handleXUsers(url, ctx) {
   });
 }
 
+// Routes that take something else than GET (each checks its own methods).
+const WRITE_ROUTES = /^\/api\/(backup\/[^/]+|push\/(subscribe|unsubscribe|test))$/;
+
 async function handleApi(request, url, env, ctx) {
-  if (request.method !== 'GET') return json({ ok: false, error: 'Méthode non autorisée.' }, 405);
+  if (request.method !== 'GET' && !WRITE_ROUTES.test(url.pathname)) return json({ ok: false, error: 'Méthode non autorisée.' }, 405);
   const sentKey = request.headers.get('x-sx-key') || url.searchParams.get('k');
   // The Spotify sign-in page is opened by Spotify (no key); it only stores a one-time code.
   // The X share Shortcut only knows the mailbox address (its random token is the key).
@@ -205,6 +226,8 @@ async function handleApi(request, url, env, ctx) {
     return json({ ok: false, error: "Clé d'accès requise (Réglages → Serveur).", kind: 'access' }, 401);
   }
   if (url.pathname.startsWith('/api/inbox/')) return handleInbox(url, env, json);
+  if (url.pathname.startsWith('/api/backup/')) return handleBackup(request, url, env, json);
+  if (url.pathname.startsWith('/api/push/')) return handlePush(request, url, env, json);
   switch (url.pathname) {
     case '/api/health': return json({ ok: true, version: VERSION, sources: Object.keys(SOURCES), locked: Boolean(env?.ACCESS_KEY) });
     case '/api/search': return handleSearch(request, url, env, ctx);
@@ -212,6 +235,7 @@ async function handleApi(request, url, env, ctx) {
     case '/api/dl': return handleDownload(url);
     case '/api/xvideo': return handleXVideo(url, ctx);
     case '/api/xusers': return handleXUsers(url, ctx);
+    case '/api/alive': return handleAlive(url, json);
     case '/api/spotify/callback': return handleSpotifyCallback(url, env);
     case '/api/spotify/poll': return handleSpotifyPoll(url, env);
     default: return json({ ok: false, error: 'Introuvable.' }, 404);
@@ -230,5 +254,10 @@ export default {
     }
     if (env?.ASSETS) return env.ASSETS.fetch(request);
     return new Response('Not found', { status: 404 });
+  },
+
+  // wrangler.jsonc → triggers.crons: a round of checks for the notifications.
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(runPush(env).catch(() => {}));
   }
 };

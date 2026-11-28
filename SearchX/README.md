@@ -1,5 +1,7 @@
 # SearchX (iOS, 18+)
 
+> **Behind the web app.** This native app has not followed the web app since its version 2.5: it has no porn / hentai modes, no X, no music, and none of what came with 2.8 (subscriptions, notifications, online backup, calculator facade…). New features land in [`../searchx-web`](../searchx-web/README.md), which installs from Safari without sideloading.
+
 SearchX searches several adult sites at once and puts the results in one grid. It is meant to be **sideloaded**; it is not built for the App Store.
 
 > **Adults only.** On first launch the app asks you to confirm you are 18+. A built-in safety filter blocks searches and results that point to minors (for example the Rule34 tags `loli`, `shota`, `young`, and phrases like "underage" or "15yo"). You cannot turn this filter off.

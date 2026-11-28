@@ -13,16 +13,22 @@
   "observability": { "enabled": true },
   // Spotify sign-in hand-over: keeps a one-time code for 10 minutes (free plan, created on deploy).
   // Mailbox: X accounts shared from the X app, waiting for the app (30 days at most).
+  // Vault: encrypted online backups (2.8). Push: notification keys and subscriptions (2.8).
   "durable_objects": {
     "bindings": [
       { "name": "SPOTIFY_HANDOFF", "class_name": "SpotifyHandoff" },
-      { "name": "MAILBOX", "class_name": "Mailbox" }
+      { "name": "MAILBOX", "class_name": "Mailbox" },
+      { "name": "BACKUP", "class_name": "Vault" },
+      { "name": "PUSH", "class_name": "Push" }
     ]
   },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["SpotifyHandoff"] },
-    { "tag": "v2", "new_sqlite_classes": ["Mailbox"] }
-  ]
+    { "tag": "v2", "new_sqlite_classes": ["Mailbox"] },
+    { "tag": "v3", "new_sqlite_classes": ["Vault", "Push"] }
+  ],
+  // Notifications: every 15 minutes a few followed accounts are checked for new posts (free plan).
+  "triggers": { "crons": ["*/15 * * * *"] }
   // Optional variables (Worker → Settings → Variables and Secrets):
   //   R34_API_KEY / R34_USER_ID  Rule34 credentials (otherwise entered in the app's settings)
   //   ACCESS_KEY                 if set, the app must send this key (Réglages → Avancé → Serveur)

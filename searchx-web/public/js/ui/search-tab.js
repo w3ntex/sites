@@ -9,7 +9,11 @@ import {
 } from '../config.js';
 import {
   runSearch, loadMore, canLoadMore, refresh, activeSources, setFilters, resetFilters, activeFilterCount,
-  clearCreators, clearRecent, setTab, retrySource, disableSources, isFollowing, toggleFollow, updateFollow, rerunSearch, recentList, goHome, setXKind } from '../search.js';
+  clearCreators, clearRecent, setTab, retrySource, disableSources, isFollowing, toggleFollow, updateFollow, rerunSearch, recentList, goHome, setXKind,
+  tabSources, runFeed, refreshFeedBadge, openPin } from '../search.js';
+import { followsOf, followName, isFollowed, toggleFollowOf, feedSources } from '../follows.js';
+import { pinsOf, pinFilters, removePin } from '../pins.js';
+import { SeriesGrid } from './series.js';
 import { itemMode } from '../modes.js';
 import { suggestTags, REFUSED_MESSAGE } from '../api.js';
 import { haptic } from '../lib/haptics.js';
@@ -26,7 +30,7 @@ import { enableSource } from '../search.js';
 /** Porn mode with few results: offer precise video sites as extra tabs (never mixed). */
 function MoreResults() {
   const S = state.search;
-  if (modeOf(state.settings) !== 'porn' || !S.query || S.loading || /^@/.test(S.query)) return null;
+  if (modeOf(state.settings) !== 'porn' || !S.query || S.feed || S.loading || /^@/.test(S.query)) return null;
   const total = activeSources().reduce((n, s) => n + (S.per[s]?.embed ? 80 : (S.per[s]?.items.length || 0)), 0);
   const offer = MORE_RESULTS_SOURCES.filter(s => !state.filters.sources.includes(s));
   if (total >= 60 || !offer.length) return null;
@@ -61,7 +65,7 @@ function SearchField({ focused, setFocused }) {
   // "@…" in porn mode: X accounts matching what is typed, to pick the right one.
   const xs = useXUserSuggestions(text, focused && !hentai && text.trim().startsWith('@'));
 
-  useEffect(() => { setText(state.search.query); }, [state.search.query]);
+  useEffect(() => { setText(state.search.query); }, [state.search.query, state.search.feed]);
 
   // Rule34 tag suggestions, debounced (like the site's search box).
   useEffect(() => {
@@ -97,7 +101,7 @@ function SearchField({ focused, setFocused }) {
   return html`<div class="search-wrap">
     <form class=${cx('search-field', focused && 'focused')} onSubmit=${e => { e.preventDefault(); submit(); }} role="search">
       <${Icon} name="search" size=${18} />
-      <input ref=${input} type="search" value=${text} placeholder=${hentai ? 'Rechercher du hentai' : 'Rechercher, ou @compte X'}
+      <input ref=${input} type="search" value=${text} placeholder=${state.search.feed ? 'Abonnements · rechercher…' : hentai ? 'Rechercher du hentai' : 'Rechercher, ou @compte X'}
         autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="search"
         onInput=${e => setText(e.currentTarget.value)}
         onFocus=${() => setFocused(true)}
@@ -145,7 +149,7 @@ function TypePills() {
 /** One tab per site: results are shown one site at a time, never mixed. */
 function SourceTabs() {
   const S = state.search;
-  const srcs = activeSources().filter(s => S.per[s]);
+  const srcs = tabSources().filter(s => S.per[s]);
   if (!srcs.length) return null;
   return html`<div class="stabs" role="tablist" aria-label="Sites">
     ${srcs.map(src => {
@@ -177,25 +181,70 @@ function ResultsToolbar() {
     updateSettings({ [layoutKey]: LAYOUTS[(i + 1) % LAYOUTS.length][0] });
   };
   const tags = per?.tags;
-  const showTags = tags && tags.length && tags.join(' ') !== (S.sent || S.query).toLowerCase().replace(/\s+/g, '_');
-  const translated = S.sent && S.sent !== S.query.trim().toLowerCase() ? S.sent : null;
-  if (!per || per.embed || per.state === 'error' || (!S.results.length && per.state !== 'done')) return null;
+  const showTags = !S.feed && tags && tags.length && tags.join(' ') !== (S.sent || S.query).toLowerCase().replace(/\s+/g, '_');
+  const translated = !S.feed && S.sent && S.sent !== (S.text || S.query).trim().toLowerCase() ? S.sent : null;
+  if (!per || per.embed || per.embedFeed || per.state === 'error' || (!S.results.length && per.state !== 'done')) return null;
+  const sh = S.shown || {};
+  const fresh = S.feed ? S.results.filter(it => it.isNew).length : 0;
   const notes = [
+    fresh > 0 && `${fresh} nouveau${fresh > 1 ? 'x' : ''}`,
     translated && `cherché en anglais : « ${translated} »`,
+    S.minus?.length && `sans : ${S.minus.join(', ')}`,
     showTags && `tags : ${tags.join(', ').replace(/_/g, ' ')}`,
-    per.hidden > 0 && `${per.hidden} hors sujet masqué${per.hidden > 1 ? 's' : ''}`
+    per.hidden > 0 && `${per.hidden} hors sujet masqué${per.hidden > 1 ? 's' : ''}`,
+    sh.excluded > 0 && `${sh.excluded} exclu${sh.excluded > 1 ? 's' : ''}`,
+    sh.masked > 0 && `${sh.masked} masqué${sh.masked > 1 ? 's' : ''}`,
+    sh.seen > 0 && `${sh.seen} déjà vu${sh.seen > 1 ? 's' : ''}`
   ].filter(Boolean);
+  const menuOn = state.settings.hideSeen || state.settings.blurThumbs;
   return html`<div class="results-bar">
-    <span class="rb-count">${S.results.length ? `${S.results.length} résultat${S.results.length > 1 ? 's' : ''} · ${SOURCES[S.tab].name}` : ''}
+    <span class="rb-count">${S.results.length ? `${S.results.length} ${S.feed ? 'publication' : 'résultat'}${S.results.length > 1 ? 's' : ''} · ${SOURCES[S.tab].name}` : ''}
       ${notes.length ? html`<small>${notes.join(' · ')}</small>` : null}</span>
     ${S.tab === 'x'
       ? html`<span class="rb-btn static" title="Les posts s'affichent dans le même ordre que sur X"><${Icon} name="at" size=${14} />Ordre de X</span>`
       : html`<button type="button" class="rb-btn" onClick=${() => { haptic(); openSheet('options', { title: 'Trier par', key: 'sort', options: SORT_OPTIONS, value: f.sort, onPick: v => setFilters({ sort: v }) }); }}>
         <${Icon} name="sort" size=${14} />${label(SORT_OPTIONS, f.sort)}
       </button>`}
+    <button type="button" class=${cx('rb-btn icon', menuOn && 'on')} aria-label="Options des résultats" onClick=${() => { haptic(); openSheet('resultsMenu'); }}>
+      <${Icon} name="more" size=${16} />
+    </button>
     <button type="button" class="rb-btn icon" aria-label="Changer l'affichage" onClick=${cycleLayout}>
       <${Icon} name=${LAYOUT_ICON[currentLayout] || 'layers'} size=${16} />
     </button>
+  </div>`;
+}
+
+/** Feed (2.8): who is followed on this site, each one a tap away; "Gérer" for the list. */
+function FeedHeader({ src }) {
+  const S = state.search;
+  const list = followsOf(S.mode).filter(f => f.src === src);
+  const per = S.per[src];
+  const errors = per?.feedErrors || [];
+  return html`<div class="feed-head">
+    <div class="feed-title">
+      <span><${Icon} name="feed" size=${16} /> Abonnements · ${list.length} ${src === 'hstream' ? 'série' : src === 'rule34' || src === 'danbooru' ? 'tag' : 'compte'}${list.length > 1 ? 's' : ''}</span>
+      <button type="button" class="text-btn" onClick=${() => { haptic(); openSheet('follows'); }}>Gérer</button>
+    </div>
+    <div class="chips scroll-x">${list.map(f => html`<button type="button" key=${f.key} class="chip small"
+      onClick=${() => { haptic(); if (src === 'hstream') openSheet('series', { name: f.key }); else runSearch(src === 'x' || src === 'redgifs' ? `@${f.key}` : f.key.replace(/_/g, ' '), { tab: src }); }}>
+      ${f.thumb ? html`<span class="chip-avatar"><${Thumb} src=${f.thumb} /></span>` : html`<${Icon} name=${src === 'hstream' ? 'stack' : src === 'x' || src === 'redgifs' ? 'at' : 'tag'} size=${12} />`}${followName(f)}</button>`)}</div>
+    ${errors.length ? html`<p class="feed-err"><${Icon} name="warn" size=${13} /> ${errors.length === 1 ? `${followName({ src, ...errors[0] })} : ${errors[0].msg}` : `${errors.length} comptes n'ont pas répondu (${errors[0].msg}).`}</p>` : null}
+  </div>`;
+}
+
+/** "@name" on the RedGIFs tab: that creator, and a button to follow it (2.8). */
+function RedgifsProfile({ user }) {
+  const followed = isFollowed('redgifs', user);
+  const thumb = state.search.results[0]?.thumb || '';
+  return html`<div class="xprofile">
+    <span class="xavatar">${thumb ? html`<${Thumb} src=${thumb} />` : html`<${Icon} name="user" size=${22} />`}</span>
+    <span class="xprofile-text"><strong>@${user}</strong><small>Créateur RedGIFs · ses posts les plus récents</small></span>
+    <div class="xprofile-actions">
+      <button type="button" class=${cx('btn small', followed && 'ghost')} onClick=${() => {
+        haptic();
+        toggleFollowOf('redgifs', user, { name: user, thumb });
+      }}><${Icon} name=${followed ? 'userCheck' : 'userPlus'} size=${15} />${followed ? 'Suivi' : 'Suivre'}</button>
+    </div>
   </div>`;
 }
 
@@ -238,12 +287,25 @@ function XHint() {
   </div>`;
 }
 
+/** Feed without the RedGIFs relay: each followed creator's page on redgifs.com, one at a time. */
+function RedgifsFeedEmbed({ per }) {
+  const [user, setUser] = useState(per.embedUsers?.[0] || null);
+  return html`<div>
+    <div class="chips scroll-x">${(per.embedUsers || []).map(u => html`<button type="button" key=${u} class=${cx('chip small', u === user && 'active')}
+      onClick=${() => { haptic(); setUser(u); }}>@${u}</button>`)}</div>
+    ${user ? html`<${RedgifsEmbed} per=${per} user=${user} key=${user} />` : null}
+  </div>`;
+}
+
 /** RedGIFs' own search, loaded by the phone inside the app (no relay needed, no server limit). */
-function RedgifsEmbed({ per }) {
+function RedgifsEmbed({ per, user = null }) {
   const S = state.search;
   const mode = modeOf(state.settings);
-  const src = redgifsSitePage(S.sent || S.query, { mode, media: state.filters.media });
+  const at = user || (/^@([\w.-]{2,40})$/.exec(S.text || '') || [])[1];
+  const src = at ? `https://www.redgifs.com/users/${encodeURIComponent(at.toLowerCase())}` : redgifsSitePage(S.sent || S.query, { mode, media: state.filters.media });
   const relay = state.settings.rgRelay;
+  // Locked (or the panic gesture): the site's page goes away, and its sound with it.
+  if (state.locked || state.hidden) return html`<div class="rg-embed"></div>`;
   return html`<div class="rg-embed">
     <div class="rg-embed-bar">
       <span><${Icon} name="info" size=${14} /> ${per.relayError ? 'Relais indisponible : résultats' : 'Résultats'} de redgifs.com, chargés par ton iPhone.
@@ -299,12 +361,23 @@ function Results() {
   }
   const src = S.tab;
   const per = S.per[src];
+  if (S.feed && !src) {
+    return html`<${EmptyState} icon="feed" title="Aucun abonnement" text=${modeOf(state.settings) === 'porn'
+      ? 'Suis des comptes X ou des créateurs RedGIFs : leurs nouveautés arriveront ici.'
+      : 'Suis une série Hstream, un artiste Danbooru ou un tag Rule34 : leurs nouveautés arriveront ici.'}>
+      <button type="button" class="btn small" onClick=${() => { haptic(); openSheet(modeOf(state.settings) === 'porn' ? 'xaccounts' : 'follows'); }}>${modeOf(state.settings) === 'porn' ? 'Suivre un compte X' : 'Mes abonnements'}</button>
+    <//>`;
+  }
   if (!per) return html`<${EmptyState} icon="sliders" title="Aucune source" text="Active au moins une source dans Réglages." />`;
   const isX = src === 'x';
-  const account = isX && /^@\w{1,15}$/.test(S.query);
-  const head = isX ? (account ? html`<${XProfile} profile=${per.profile} query=${S.query} />` : html`<${XHint} />`) : null;
+  const account = isX && /^@\w{1,15}$/.test(S.text || S.query);
+  const rgUser = !S.feed && src === 'redgifs' ? (/^@([\w.-]{2,40})$/.exec(S.text || '') || [])[1] : null;
+  const head = S.feed ? html`<${FeedHeader} src=${src} />`
+    : isX ? (account ? html`<${XProfile} profile=${per.profile} query=${S.text || S.query} />` : html`<${XHint} />`)
+      : rgUser ? html`<${RedgifsProfile} user=${rgUser} />` : null;
 
-  if (per.embed && per.state === 'done') return html`<${RedgifsEmbed} per=${per} />`;
+  if (per.embedFeed && per.state === 'done') return html`${head}<${RedgifsFeedEmbed} per=${per} />`;
+  if (per.embed && per.state === 'done') return html`${head}<${RedgifsEmbed} per=${per} />`;
   if (per.state === 'error' && per.error === REFUSED_MESSAGE) {
     return html`${head}<${EmptyState} icon="shield" title=${`Refusé sur ${SOURCES[src].name}`}
       text=${`${SOURCES[src].name} n'est pas vérifié comme les sites pro : les mots qui peuvent viser des mineurs y sont refusés. Les autres onglets restent disponibles.`} />`;
@@ -312,11 +385,14 @@ function Results() {
   if (per.state === 'error') return html`${head}<${TabError} src=${src} per=${per} /><${MoreResults} />`;
   if (!S.results.length && per.state === 'loading') return html`${head}<${SkeletonGrid} count=${8} />`;
   if (!S.results.length) {
-    const others = activeSources().filter(s => s !== src && S.per[s]?.items.length);
+    const others = tabSources().filter(s => s !== src && S.per[s]?.items.length);
     const filtered = per.items.length > 0;
-    return html`${head}<${MoreResults} /><${EmptyState} icon="search" title=${filtered ? 'Rien avec ces filtres' : `Rien sur ${SOURCES[src].name}`}
+    const sh = S.shown || {};
+    const why = sh.seen ? 'Tout est déjà vu : désactive « Masquer les déjà vus » (bouton …).'
+      : sh.excluded || sh.masked ? 'Tout est exclu ou masqué : vois « Contenu masqué » (bouton …).' : 'Élargis la durée ou la qualité.';
+    return html`${head}<${MoreResults} /><${EmptyState} icon="search" title=${filtered ? 'Rien avec ces filtres' : S.feed ? `Rien sur ${SOURCES[src].name}` : `Rien sur ${SOURCES[src].name}`}
       kaomoji="(´・ω・\`)"
-      text=${filtered ? 'Élargis la durée ou la qualité.' : `Aucun résultat pour « ${S.query} » sur ${SOURCES[src].name}.`}>
+      text=${filtered ? why : S.feed ? 'Aucune publication pour le moment.' : `Aucun résultat pour « ${S.query} » sur ${SOURCES[src].name}.`}>
       ${filtered ? html`<button type="button" class="btn ghost small" onClick=${() => { resetFilters(); clearCreators(); }}>Réinitialiser les filtres</button>` : null}
       ${others.length ? html`<div class="other-tabs">${others.map(s => html`<button type="button" key=${s} class="chip"
         style=${`--c:${SOURCES[s].color}`} onClick=${() => { haptic(); setTab(s); }}><i class="dotc"></i>${SOURCES[s].name} <em>${S.per[s].items.length}</em></button>`)}</div>` : null}
@@ -328,7 +404,11 @@ function Results() {
       ? html`<div class="list-end">
           ${per.autoStop ? html`<p class="list-note">Les dernières pages n'ont presque rien ajouté avec ces filtres.</p>` : null}
           <button type="button" class="btn ghost small" onClick=${() => { haptic(); loadMore(); }}>Charger plus</button></div>`
-      : html`<div class="list-end muted">Fin des résultats ${SOURCES[src].name}</div>`;
+      : html`<div class="list-end muted">${S.feed ? 'Fin des nouveautés · ouvre un compte pour voir plus' : `Fin des résultats ${SOURCES[src].name}`}</div>`;
+  // Hstream: one card per series (2.8).
+  if (src === 'hstream' && state.settings.hsGroup) {
+    return html`${head}<${SeriesGrid} items=${S.results} onOpen=${g => { haptic(); openSheet('series', { name: g.name, from: g.cover }); }} />${footer}`;
+  }
   return html`${head}<${Grid} items=${S.results} onOpen=${onOpen} onLongPress=${onLong} footer=${html`${footer}<${MoreResults} />`} onEndReached=${onEnd}
     layout=${isX ? (state.settings.xLayout || 'list') : undefined} />`;
 }
@@ -419,6 +499,78 @@ function ModeSwitch() {
   </div>`;
 }
 
+/** Searches pinned on the home screen (2.8). Long press: remove. */
+function PinnedSection() {
+  const pins = pinsOf();
+  if (!pins.length) return null;
+  return html`<section class="chip-section">
+    <header><h3 data-jp=${isNeon() ? 'ピン留め' : null}>Épinglées</h3></header>
+    <div class="chips wrap">${pins.map(p => html`<${PinChip} key=${p.id} pin=${p} />`)}</div>
+  </section>`;
+}
+
+function PinChip({ pin }) {
+  const timer = useRef(null);
+  const fired = useRef(false);
+  const down = () => {
+    fired.current = false;
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => {
+      fired.current = true;
+      haptic();
+      openSheet('confirm', { title: `Désépingler « ${pin.q} » ?`, confirm: 'Retirer de l’accueil', danger: false, onConfirm: () => removePin(pin.id) });
+    }, 520);
+  };
+  const up = () => clearTimeout(timer.current);
+  return html`<button type="button" class="chip pillish pin-chip" onPointerDown=${down} onPointerUp=${up} onPointerLeave=${up} onPointerCancel=${up}
+    onContextMenu=${e => e.preventDefault()}
+    onClick=${() => { if (fired.current) return; haptic(); openPin(pin, pinFilters(pin)); }}>
+    <${Icon} name="pinFill" size=${13} />${pin.q}${pin.tab && SOURCES[pin.tab] ? html`<em>${SOURCES[pin.tab].name}</em>` : null}
+  </button>`;
+}
+
+/** Accueil → Abonnements (2.8): the feed with its new posts, and who is followed. */
+function SubsSection() {
+  const mode = modeOf(state.settings);
+  const list = followsOf(mode);
+  const fresh = state.feedNew?.[mode] || 0;
+  useEffect(() => { if (!state.locked && !state.hidden && list.length) refreshFeedBadge(); }, [mode, list.length, state.locked]);
+  if (!list.length) {
+    return mode === 'porn' && activeSources().includes('x') ? html`<${XFollowsStrip} />` : html`<section class="strip">
+      <header><h3 data-jp=${isNeon() ? '購読' : null}>Abonnements</h3></header>
+      <button type="button" class="xempty" onClick=${() => { haptic(); openSheet('follows'); }}>
+        <${Icon} name="feed" size=${22} />
+        <span><b>Suis tes séries et artistes</b><small>Menu d'un résultat (appui long) → « Suivre ». Leurs nouveautés arrivent ici, un onglet par site.</small></span>
+        <${Icon} name="chevronRight" size=${18} />
+      </button>
+    </section>`;
+  }
+  const srcs = feedSources(mode);
+  return html`<section class="strip">
+    <header><h3 data-jp=${isNeon() ? '購読' : null}>Abonnements</h3>
+      <button type="button" class="text-btn" onClick=${() => { haptic(); openSheet('follows'); }}>Gérer</button></header>
+    <button type="button" class="feed-card" onClick=${() => { haptic(); runFeed(); }}>
+      <span class="feed-icon"><${Icon} name="feed" size=${22} />${fresh ? html`<i class="badge-n">${fresh > 99 ? '99+' : fresh}</i>` : null}</span>
+      <span class="feed-text"><b>${fresh ? `${fresh} nouveauté${fresh > 1 ? 's' : ''}` : 'Fil des abonnements'}</b>
+        <small>${srcs.map(s => SOURCES[s].name).join(' · ')} · ${list.length} suivi${list.length > 1 ? 's' : ''}</small></span>
+      <${Icon} name="chevronRight" size=${18} />
+    </button>
+    <div class="xfollows">
+      ${list.slice(0, 30).map(f => html`<button type="button" key=${`${f.src}:${f.key}`} class="xfollow" onClick=${() => {
+        haptic();
+        if (f.src === 'hstream') openSheet('series', { name: f.key });
+        else runSearch(f.src === 'x' || f.src === 'redgifs' ? `@${f.key}` : f.key.replace(/_/g, ' '), { tab: f.src });
+      }}>
+        <span class="xavatar">${f.thumb ? html`<${Thumb} src=${f.thumb} />` : html`<${Icon} name=${f.src === 'hstream' ? 'stack' : f.src === 'x' || f.src === 'redgifs' ? 'user' : 'tag'} size=${22} />`}
+          <i class="xfollow-src" style=${`--c:${SOURCES[f.src]?.color || '#888'}`}></i></span>
+        <span>${followName(f).replace(/^@/, '')}</span>
+      </button>`)}
+      ${mode === 'porn' && html`<button type="button" class="xfollow add" onClick=${() => { haptic(); openSheet('xaccounts'); }}>
+        <span class="xavatar"><${Icon} name="plus" size=${22} /></span><span>Ajouter</span></button>`}
+    </div>
+  </section>`;
+}
+
 function XFollowsStrip() {
   const follows = state.xFollows;
   return html`<section class="strip">
@@ -472,7 +624,8 @@ function Welcome() {
       <p>${names.join(' · ') || 'Aucune source activée'}</p>
       <${ModeSwitch} />
     </div>
-    ${!hentai && activeSources().includes('x') ? html`<${XFollowsStrip} />` : null}
+    <${PinnedSection} />
+    <${SubsSection} />
     <${Strip} title="Reprendre" jp=${hentai ? '続きを見る' : null} items=${resume} onOpen=${it => { haptic(); openViewer(resume, it.id); }}
       action=${html`<button type="button" class="text-btn" onClick=${() => { haptic(); switchTab('history'); }}>Historique</button>`} />
     <${Strip} title="Favoris" jp=${hentai ? 'お気に入り' : null} items=${favs} onOpen=${it => { haptic(); openViewer(favs, it.id); }}
@@ -502,13 +655,14 @@ function ScrollTop() {
 export function SearchTab() {
   const S = state.search;
   const [focused, setFocused] = useState(false);
-  const { pull, busy } = usePullToRefresh(refresh, Boolean(S.query));
-  const hidden = useAutoHide(Boolean(S.query && S.results.length) && !focused);
+  const has = Boolean(S.query || S.feed);
+  const { pull, busy } = usePullToRefresh(refresh, has);
+  const hidden = useAutoHide(Boolean(has && S.results.length) && !focused);
   const nFilters = activeFilterCount();
   return html`<div class="tab tab-search">
     <header class=${cx('topbar', hidden && 'tucked')}>
       <div class="search-row">
-        ${S.query && !focused && html`<button type="button" class="icon-btn tool home-btn" aria-label="Accueil"
+        ${has && !focused && html`<button type="button" class="icon-btn tool home-btn" aria-label="Accueil"
           onClick=${() => { haptic(); goHome(); }}><${Icon} name="home" size=${20} /></button>`}
         <${SearchField} focused=${focused} setFocused=${setFocused} />
         ${!focused && html`<button type="button" class=${cx('icon-btn tool', nFilters && 'on')} aria-label="Filtres"
@@ -519,14 +673,14 @@ export function SearchTab() {
           onClick=${() => { haptic(); lockNow(); }}><${Icon} name="lock" size=${18} /></button>`}
       </div>
       <${TypePills} />
-      ${S.query && !S.notice && !S.redirect && html`<${SourceTabs} />`}
+      ${has && !S.notice && !S.redirect && html`<${SourceTabs} />`}
     </header>
     <div class="ptr" style=${`height:${pull}px`}>
       ${(pull > 0 || busy) && html`<span class=${cx('ptr-icon', (pull > 70 || busy) && 'ready', busy && 'spin')}><${Icon} name="refresh" size=${20} /></span>`}
     </div>
     <main class="content">
-      ${S.query ? html`${!S.notice && !S.redirect && html`<${ResultsToolbar} />`}<${Results} />` : html`<${Welcome} />`}
+      ${has ? html`${!S.notice && !S.redirect && html`<${ResultsToolbar} />`}<${Results} />` : html`<${Welcome} />`}
     </main>
-    ${S.query && html`<${ScrollTop} />`}
+    ${has && html`<${ScrollTop} />`}
   </div>`;
 }

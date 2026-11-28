@@ -1,6 +1,6 @@
 import { HENTAI_SUBREDDITS } from './shared/reddit.js';
 
-export const APP_VERSION = '2.7.8';
+export const APP_VERSION = '2.8.0';
 
 // ---- modes ---------------------------------------------------------------------------------------
 // Two separate apps in one: each mode has its own sources (shown one site at a time, never mixed)
@@ -167,5 +167,19 @@ export const DEFAULT_SETTINGS = {
   videoBoost: 'medium', // the video above the music: 'off' | 'light' | 'medium' | 'strong' (lib/boost.js, lib/duck.js)
   musicIsland: true,    // Spotify island at the top of the screen (when Spotify is connected)
   xLayout: 'list',      // the X tab reads like X: one post per row, newest at the top
-  mode: 'porn'          // 'porn' | 'hentai' (also picks the theme)
+  mode: 'porn',         // 'porn' | 'hentai' (also picks the theme)
+  // 2.8
+  hideSeen: false,      // results already opened are left out ("Masquer les déjà vus")
+  autoNext: false,      // the viewer goes to the next item at the end of a video (or after a few GIF loops)
+  slideSec: 5,          // slideshow: seconds per picture
+  blurThumbs: false,    // thumbnails blurred until touched
+  hsGroup: false,       // Hstream tab: one card per series
+  facade: false,        // the lock screen is a working calculator (code then "=" to enter)
+  decoyHash: null,      // decoy code: opens an empty profile
+  decoySalt: null,
+  panic3: false,        // three fingers on the screen: lock at once, sound off
+  panicFlip: false,     // iPhone turned screen down: same
+  push: false           // notifications for the subscriptions (this phone is subscribed)
 };
+
+export const SLIDE_DELAYS = [[3, '3 secondes'], [5, '5 secondes'], [10, '10 secondes']];
