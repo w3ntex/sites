@@ -79,14 +79,14 @@ function SearchField({ focused, setFocused }) {
     return () => { clearTimeout(t); ctrl.abort(); };
   }, [text, focused]);
 
-  const submit = value => {
+  const submit = (value, tab = null) => {
     const v = (value ?? text).trim();
     if (!v) return;
     setText(v);
     input.current?.blur();
     setFocused(false);
     haptic();
-    runSearch(v);
+    runSearch(v, { tab });
   };
 
   const q = text.trim().toLowerCase();
@@ -96,7 +96,12 @@ function SearchField({ focused, setFocused }) {
   const follows = !hentai && q.startsWith('@')
     ? state.xFollows.filter(f => `@${f.user.toLowerCase()}`.startsWith(q)).slice(0, 5) : [];
   const xusers = xs.users.filter(u => !follows.some(f => f.user.toLowerCase() === u.user.toLowerCase())).slice(0, 8);
-  const showPanel = focused && (recent.length || popular.length || tags.length || follows.length || xusers.length || xs.loading);
+  // RedGIFs creators (2.8): the ones followed, and the name typed as a RedGIFs creator.
+  const rgOn = q.startsWith('@') && activeSources().includes('redgifs');
+  const mode = hentai ? 'hentai' : 'porn';
+  const rgFollows = rgOn ? state.follows.filter(f => f.src === 'redgifs' && (f.mode || 'porn') === mode && `@${f.key.toLowerCase()}`.startsWith(q)).slice(0, 5) : [];
+  const rgName = rgOn && /^@[\w.-]{2,40}$/.test(q) && !rgFollows.some(f => `@${f.key.toLowerCase()}` === q) ? text.trim() : null;
+  const showPanel = focused && (recent.length || popular.length || tags.length || follows.length || xusers.length || xs.loading || rgFollows.length || rgName);
 
   return html`<div class="search-wrap">
     <form class=${cx('search-field', focused && 'focused')} onSubmit=${e => { e.preventDefault(); submit(); }} role="search">
@@ -112,10 +117,14 @@ function SearchField({ focused, setFocused }) {
     ${focused && html`<button type="button" class="cancel-btn" onPointerDown=${e => e.preventDefault()}
       onClick=${() => { setText(state.search.query); input.current?.blur(); setFocused(false); }}>Annuler</button>`}
     ${showPanel ? html`<div class="suggest" onPointerDown=${e => e.preventDefault()}>
-      ${follows.map(f => html`<button type="button" class="sug" key=${`f-${f.user}`} onClick=${() => submit(`@${f.user}`)}>
-        <${Icon} name="at" size=${16} /><span>@${f.user}</span><em>Compte suivi</em></button>`)}
+      ${rgFollows.map(f => html`<button type="button" class="sug" key=${`rf-${f.key}`} onClick=${() => submit(`@${f.key}`, 'redgifs')}>
+        <${Icon} name="userCheck" size=${16} /><span>@${f.key}</span><em>Créateur RedGIFs suivi</em></button>`)}
+      ${rgName ? html`<button type="button" class="sug" key="rg-name" onClick=${() => submit(rgName, 'redgifs')}>
+        <${Icon} name="user" size=${16} /><span>${rgName}</span><em>Créateur RedGIFs</em></button>` : null}
+      ${follows.map(f => html`<button type="button" class="sug" key=${`f-${f.user}`} onClick=${() => submit(`@${f.user}`, 'x')}>
+        <${Icon} name="at" size=${16} /><span>@${f.user}</span><em>Compte X suivi</em></button>`)}
       ${xusers.length ? html`<div class="sug-head">Comptes X</div>` : null}
-      ${xusers.map(u => html`<button type="button" class="sug xsug" key=${`x-${u.user}`} onClick=${() => submit(`@${u.user}`)}>
+      ${xusers.map(u => html`<button type="button" class="sug xsug" key=${`x-${u.user}`} onClick=${() => submit(`@${u.user}`, 'x')}>
         <${XAvatar} u=${u} size="tiny" />
         <span class="xsug-text"><b>${u.name || u.user}${u.verified ? html`<${Icon} name="verified" size=${13} class="xverified" />` : null}</b><small>@${u.user}</small></span>
       </button>`)}
@@ -283,7 +292,7 @@ function XHint() {
       (et l'onglet « Populaire »), ouvre la recherche dans l'app X :</p>
     <${XAppButton} q=${state.search.sent || state.search.query} />
     ${follows.length ? html`<div class="chips scroll-x">${follows.map(f => html`<button type="button" key=${f.user} class="chip small"
-      onClick=${() => { haptic(); runSearch(`@${f.user}`); }}><${Icon} name="at" size=${12} />${f.user}</button>`)}</div>` : null}
+      onClick=${() => { haptic(); runSearch(`@${f.user}`, { tab: 'x' }); }}><${Icon} name="at" size=${12} />${f.user}</button>`)}</div>` : null}
   </div>`;
 }
 
@@ -577,7 +586,7 @@ function XFollowsStrip() {
     <header><h3>Comptes X</h3>${follows.length ? html`<button type="button" class="text-btn"
       onClick=${() => { haptic(); openSheet('xaccounts'); }}>Gérer</button>` : null}</header>
     ${follows.length ? html`<div class="xfollows">
-      ${follows.map(f => html`<button type="button" key=${f.user} class="xfollow" onClick=${() => { haptic(); runSearch(`@${f.user}`); }}>
+      ${follows.map(f => html`<button type="button" key=${f.user} class="xfollow" onClick=${() => { haptic(); runSearch(`@${f.user}`, { tab: 'x' }); }}>
         <span class="xavatar">${f.avatar ? html`<${Thumb} src=${f.avatar} />` : html`<${Icon} name="user" size=${22} />`}</span>
         <span>${f.name || f.user}</span>
       </button>`)}

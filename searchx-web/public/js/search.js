@@ -11,7 +11,7 @@ import { isQueryAllowed } from './shared/safety.js';
 import { save } from './lib/storage.js';
 import { fitsMode, translateQuery, keywords, matchesKeywords, KEYWORD_FILTERED, isHentaiQuery, forMode } from './modes.js';
 import { splitExclusions, exclusionWords, isExcluded, maskTester, seenIds, creatorKey, setContentRefresh } from './content.js';
-import { followsOf, feedSources, followKey, followQuery, markSeen, saveSeen, countNew, mergeFeed, touchFollow } from './follows.js';
+import { followsOf, feedSources, followKey, followQuery, markSeen, saveSeen, countNew, mergeFeed, touchFollow, isFollowed } from './follows.js';
 import { sameSeries } from './series.js';
 
 export { creatorKey };
@@ -86,9 +86,20 @@ export function runSearch(raw, { tab = null } = {}) {
     return;
   }
   rememberRecent(q);
-  // "@name" is an X account: open the X tab directly.
-  const wanted = tab || (X_ACCOUNT.test(text) && activeSources().includes('x') ? 'x' : null);
-  start(q, { tab: wanted });
+  start(q, { tab: tab || atTab(text) });
+}
+
+/**
+ * "@name" typed: a followed RedGIFs creator opens RedGIFs. With the RedGIFs relay (real results, an
+ * unknown creator is an error), no tab is forced: the first site where the account exists is shown
+ * (RedGIFs, then X). Without it, X as before (RedGIFs could only show its own page).
+ */
+export function atTab(text) {
+  if (!AT_NAME.test(text)) return null;
+  const on = activeSources();
+  if (on.includes('redgifs') && isFollowed('redgifs', text) && !isFollowing(text)) return 'redgifs';
+  if (X_ACCOUNT.test(text) && on.includes('x') && !(state.settings.rgRelay && on.includes('redgifs'))) return 'x';
+  return null;
 }
 
 /** Home: back to the welcome page (searches in progress stopped, results forgotten), at the top. */
@@ -208,14 +219,20 @@ async function fetchOne(g, src, page, fresh = false) {
 function autoTab() {
   const S = state.search;
   if (S.tabChosen) return;
+  // For "@name", a site's own page (RedGIFs without relay) does not say the account exists there.
+  const at = AT_NAME.test(S.text || '');
+  const has = p => p.items.length > 0 || (p.embed && !at);
   const per = S.per[S.tab];
-  if (per && (per.state === 'loading' || per.items.length || per.embed)) return;
+  if (per && (per.state === 'loading' || has(per))) return;
   for (const src of tabSources()) {
     const p = S.per[src];
     if (!p) continue;
     if (p.state === 'loading') return; // wait: an earlier tab may still answer
-    if (p.items.length || p.embed) { S.tab = src; return; }
+    if (has(p)) { S.tab = src; return; }
   }
+  // Nowhere with results: the site's own page if there is one.
+  const page = tabSources().find(src => S.per[src]?.embed);
+  if (page) S.tab = page;
 }
 
 export function setTab(src) {

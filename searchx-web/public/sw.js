@@ -1,7 +1,7 @@
 // SearchX service worker: network-first for the app shell (always fresh after a deploy),
 // cache fallback when offline. The search API and media are never cached here.
 // 2.8: notifications for the subscriptions (neutral text: it shows on the locked screen).
-const CACHE = 'searchx-shell-v21';
+const CACHE = 'searchx-shell-v22';
 
 self.addEventListener('install', event => {
   self.skipWaiting();

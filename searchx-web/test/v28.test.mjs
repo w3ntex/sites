@@ -470,3 +470,25 @@ test('decoy profile: empty, saved apart, and security changes made there are not
   assert.equal(state.settings.pinHash, 'real-hash', 'the real code is back');
   assert.equal(state.settings.layout, 'list', 'harmless settings stay');
 });
+
+test('"@name" opens the site where the account exists: RedGIFs with the relay or when followed, X otherwise', async () => {
+  const { state } = await import('../public/js/state.js');
+  const { atTab } = await import('../public/js/search.js');
+  state.settings.mode = 'porn';
+  state.filters = { ...state.filters, sources: ['redgifs', 'x'], media: 'all' };
+  state.follows = [];
+  state.xFollows = [];
+  state.settings.rgRelay = '';
+  assert.equal(atTab('@someone'), 'x', 'no relay: X as before');
+  assert.equal(atTab('blonde'), null);
+  state.settings.rgRelay = 'https://relay.example';
+  assert.equal(atTab('@someone'), null, 'with the relay: the first site where the account exists');
+  state.settings.rgRelay = '';
+  assert.equal(atTab('@some.creator'), null, 'not an X name');
+  state.follows = [{ src: 'redgifs', key: 'SomeOne', mode: 'porn' }];
+  assert.equal(atTab('@someone'), 'redgifs', 'a followed RedGIFs creator');
+  state.xFollows = [{ user: 'someone' }];
+  assert.equal(atTab('@someone'), 'x', 'followed on X too: X');
+  state.follows = [];
+  state.xFollows = [];
+});

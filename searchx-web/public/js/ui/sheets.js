@@ -130,7 +130,7 @@ function ItemActionsSheet({ item }) {
       ${related && html`<button type="button" class="action" onClick=${() => go(() => runSearch(related, { tab: item.src }), close)}>
         <${Icon} name="wand" /><span>Plus comme ça</span>
       </button>`}
-      ${xUser ? html`<button type="button" class="action" onClick=${() => go(() => runSearch(`@${xUser}`), close)}>
+      ${xUser ? html`<button type="button" class="action" onClick=${() => go(() => runSearch(`@${xUser}`, { tab: 'x' }), close)}>
           <${Icon} name="at" /><span>Voir le compte @${xUser}</span>
         </button>
         <button type="button" class="action" onClick=${() => { toast(toggleFollow({ user: xUser }) ? `@${xUser} suivi` : `@${xUser} n'est plus suivi`); close(); }}>
@@ -286,7 +286,7 @@ function XAccountsSheet() {
     <div class="options">
       ${state.xFollows.map(f => html`<div class="option static" key=${f.user}>
         <span class="xavatar small">${f.avatar ? html`<${Thumb} src=${f.avatar} />` : html`<${Icon} name="user" size=${16} />`}</span>
-        <button type="button" class="grow xacc-open" onClick=${() => { close(); state.tab = 'search'; runSearch(`@${f.user}`); }}>
+        <button type="button" class="grow xacc-open" onClick=${() => { close(); state.tab = 'search'; runSearch(`@${f.user}`, { tab: 'x' }); }}>
           ${f.name || f.user}<small>@${f.user}</small></button>
         <button type="button" class="icon-btn subtle" aria-label=${`Ne plus suivre @${f.user}`} onClick=${() => { haptic(); toggleFollow({ user: f.user }); }}>
           <${Icon} name="x" size=${16} /></button>

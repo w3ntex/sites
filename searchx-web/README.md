@@ -17,6 +17,11 @@ The app then calls the relay straight from the phone, and the Worker is only a f
 
 ## Features
 
+**v2.8.1:** "@name" opens the site where the account exists.
+* With the RedGIFs relay, RedGIFs comes first when the creator is there; an account that only exists on X opens on X. Without the relay, X stays first (RedGIFs could only show its own page).
+* A followed RedGIFs creator always opens on RedGIFs. X suggestions, followed X accounts and "Voir le compte @…" always open X.
+* Typing "@…" also offers the name as a RedGIFs creator, and the creators followed.
+
 **v2.8.0 (twenty additions):**
 
 *Never losing anything*
