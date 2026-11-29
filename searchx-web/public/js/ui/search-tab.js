@@ -44,12 +44,14 @@ function MoreResults() {
 const label = (opts, v) => (opts.find(o => o[0] === v) || [, ''])[1];
 const LAYOUT_ICON = { grid2: 'layers', grid3: 'grip', list: 'list' };
 
-export function switchMode(mode, event = null) {
-  if (modeOf(state.settings) === mode) return;
+/** then: run once the mode really changed (the change waits for its animation). */
+export function switchMode(mode, event = null, then = null) {
+  if (modeOf(state.settings) === mode) { then?.(); return; }
   haptic();
   themeTransition(mode, event, () => {
     updateSettings({ mode });
     applyTheme(mode);
+    if (then) { then(); return; }
     // Same words in the other mode's sites; an @X account only makes sense in porn mode.
     const q = state.search.query;
     if (q && !state.search.notice && !/^@\w+$/.test(q)) rerunSearch();
@@ -296,6 +298,12 @@ function XHint() {
   </div>`;
 }
 
+/** What the RedGIFs tab shows without relay results, and why. */
+function embedNote(relayError, at) {
+  const what = at ? `la page de @${at} sur redgifs.com, chargée par ton iPhone` : 'les résultats de redgifs.com, chargés par ton iPhone';
+  return relayError ? `Relais : ${relayError}. Voici ${what}.` : `${what[0].toUpperCase()}${what.slice(1)}.`;
+}
+
 /** Feed without the RedGIFs relay: each followed creator's page on redgifs.com, one at a time. */
 function RedgifsFeedEmbed({ per }) {
   const [user, setUser] = useState(per.embedUsers?.[0] || null);
@@ -317,8 +325,7 @@ function RedgifsEmbed({ per, user = null }) {
   if (state.locked || state.hidden) return html`<div class="rg-embed"></div>`;
   return html`<div class="rg-embed">
     <div class="rg-embed-bar">
-      <span><${Icon} name="info" size=${14} /> ${per.relayError ? 'Relais indisponible : résultats' : 'Résultats'} de redgifs.com, chargés par ton iPhone.
-        Touche « Enter » la première fois.</span>
+      <span><${Icon} name="info" size=${14} /> ${embedNote(per.relayError, at)} Touche « Enter » la première fois.</span>
       <button type="button" class="text-btn" onClick=${() => { haptic(); openSheet('custom', { render: () => html`<${RelaySheet} />` }); }}>
         ${relay ? 'Relais' : 'Grille SearchX'}</button>
     </div>
@@ -364,7 +371,7 @@ function Results() {
   if (S.redirect === 'hentai') {
     return html`<${EmptyState} icon="sakura" title="Ça, c'est du hentai"
       text=${`Le mode porno ne montre jamais de hentai. « ${S.query} » se cherche en mode hentai, sur les sites hentai.`}>
-      <button type="button" class="btn small" onClick=${e => { const q = S.query; switchMode('hentai', e); setTimeout(() => runSearch(q), 0); }}>
+      <button type="button" class="btn small" onClick=${e => { const q = S.query; switchMode('hentai', e, () => runSearch(q)); }}>
         <${Icon} name="sakura" size=${16} /> Chercher en mode hentai</button>
     <//>`;
   }
@@ -383,7 +390,18 @@ function Results() {
   const rgUser = !S.feed && src === 'redgifs' ? (/^@([\w.-]{2,40})$/.exec(S.text || '') || [])[1] : null;
   const head = S.feed ? html`<${FeedHeader} src=${src} />`
     : isX ? (account ? html`<${XProfile} profile=${per.profile} query=${S.text || S.query} />` : html`<${XHint} />`)
-      : rgUser ? html`<${RedgifsProfile} user=${rgUser} />` : null;
+      : rgUser && per.state !== 'error' ? html`<${RedgifsProfile} user=${rgUser} />` : null;
+  // "@name" RedGIFs does not know (2.8.2): said plainly, with what can be done instead.
+  if (rgUser && per.state === 'error' && per.kind === 'nouser') {
+    const others = tabSources().filter(s => s !== src && S.per[s]?.items.length);
+    return html`<${EmptyState} icon="user" title=${`Aucun créateur @${rgUser} sur RedGIFs`}
+      text="Vérifie le nom : c'est celui de son adresse redgifs.com/users/…, souvent différent de son nom sur X.">
+      <button type="button" class="btn small" onClick=${() => { haptic(); runSearch(rgUser.replace(/[._-]+/g, ' '), { tab: 'redgifs' }); }}>
+        <${Icon} name="search" size=${15} /> Chercher « ${rgUser} » comme mot-clé</button>
+      ${others.length ? html`<div class="other-tabs">${others.map(s => html`<button type="button" key=${s} class="chip"
+        style=${`--c:${SOURCES[s].color}`} onClick=${() => { haptic(); setTab(s); }}><i class="dotc"></i>${SOURCES[s].name} <em>${S.per[s].items.length}</em></button>`)}</div>` : null}
+    <//>`;
+  }
 
   if (per.embedFeed && per.state === 'done') return html`${head}<${RedgifsFeedEmbed} per=${per} />`;
   if (per.embed && per.state === 'done') return html`${head}<${RedgifsEmbed} per=${per} />`;
@@ -393,6 +411,14 @@ function Results() {
   }
   if (per.state === 'error') return html`${head}<${TabError} src=${src} per=${per} /><${MoreResults} />`;
   if (!S.results.length && per.state === 'loading') return html`${head}<${SkeletonGrid} count=${8} />`;
+  // A creator whose posts are all drawn: porn mode never shows them, hentai mode does.
+  if (rgUser && !S.results.length && per.state === 'done' && !per.items.length && per.hidden > 0 && modeOf(state.settings) === 'porn') {
+    return html`<${EmptyState} icon="sakura" title="Ses posts sont du hentai"
+      text=${`Le mode porno ne montre jamais de hentai : les ${per.hidden} posts de @${rgUser} se regardent en mode hentai.`}>
+      <button type="button" class="btn small" onClick=${e => { const q = S.query; switchMode('hentai', e, () => runSearch(q, { tab: 'redgifs' })); }}>
+        <${Icon} name="sakura" size=${16} /> Voir en mode hentai</button>
+    <//>`;
+  }
   if (!S.results.length) {
     const others = tabSources().filter(s => s !== src && S.per[s]?.items.length);
     const filtered = per.items.length > 0;

@@ -138,16 +138,22 @@ function jsonpSandboxed(url, signal, timeout = 12000) {
 
 // RedGIFs only accepts its own website from a browser (CORS) and limits Cloudflare's servers.
 // With the relay set up (api/redgifs.js on Vercel), the phone asks the relay directly.
+// RedGIFs can take 20 s and more for broad words ("amateur"): the relay and the app wait for it.
+export const RELAY_TIMEOUT_MS = 45000;
+
 async function redgifsRelay(p, signal) {
   const url = redgifsRelayUrl(state.settings.rgRelay, p);
-  const res = await fetch(url, { signal: withTimeout(signal, 15000), credentials: 'omit', headers: { Accept: 'application/json' } });
+  const res = await fetch(url, { signal: withTimeout(signal, RELAY_TIMEOUT_MS), credentials: 'omit', headers: { Accept: 'application/json' } });
   let body = null;
   try { body = await res.json(); } catch { /* not JSON */ }
   if (!res.ok || !body) {
     // A relay deployed before 2.8 only knows word searches.
     const old = res.status === 400 && redgifsUserOf(p.q);
-    const e = new Error(old ? 'mets à jour le relais RedGIFs pour voir les créateurs (Vercel → Redeploy).'
-      : body?.error ? `Relais RedGIFs : ${body.error}` : `Relais RedGIFs injoignable (${res.status}).`);
+    // Vercel stops the relay after its time limit with a page of its own (504).
+    const slow = res.status === 504 || (!body && res.status >= 500);
+    const e = new Error(old ? 'mets à jour le relais RedGIFs pour voir les créateurs'
+      : body?.error ? body.error.replace(/\.$/, '')
+        : slow ? 'RedGIFs a mis trop de temps à répondre' : `relais injoignable (${res.status})`);
     e.status = res.status;
     throw e;
   }
@@ -274,7 +280,14 @@ export async function searchSource(src, input, signal) {
       return { ...finish(src, await redgifsRelay(params, signal), 'relay', drawn), user };
     } catch (e) {
       if (signal?.aborted) throw e;
-      return { ok: true, src, items: [], more: false, embed: true, via: 'embed', relayError: e.message, user };
+      // A creator RedGIFs does not know: said plainly (its site would only show its own 404 page).
+      if (user && e.status === 404) {
+        const err = new Error(`Aucun créateur « @${user} » sur RedGIFs.`);
+        err.kind = 'nouser';
+        throw err;
+      }
+      const why = e?.name === 'TimeoutError' ? 'RedGIFs a mis trop de temps à répondre' : (e?.message || 'relais injoignable');
+      return { ok: true, src, items: [], more: false, embed: true, via: 'embed', relayError: why, user };
     }
   }
   const fn = DIRECT[src];

@@ -377,7 +377,7 @@ test('relay version 2: creators; an unknown creator is said so', async () => {
     const res = { statusCode: 200, setHeader() {}, end: body => resolve({ status: res.statusCode, body: body ? JSON.parse(body) : null }) };
     handler({ method: 'GET', url: path }, res);
   });
-  assert.equal((await call('/api/redgifs?ping=1')).body.version, 2);
+  assert.equal((await call('/api/redgifs?ping=1')).body.version, 3);
   const r = await call('/api/redgifs?user=SomeOne&order=latest');
   assert.equal(r.status, 200);
   assert.ok(r.body.gifs.every(g => g.userName === 'someone'));
@@ -491,4 +491,46 @@ test('"@name" opens the site where the account exists: RedGIFs with the relay or
   assert.equal(atTab('@someone'), 'x', 'followed on X too: X');
   state.follows = [];
   state.xFollows = [];
+});
+
+test('relay version 3: a RedGIFs too slow gives a clear 504 in JSON (not Vercel\'s own page)', async () => {
+  const { createRequire } = await import('node:module');
+  const handler = createRequire(import.meta.url)('../../api/redgifs.js');
+  const prev = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    if (String(url).includes('/auth/temporary')) return new Response(JSON.stringify({ token: 't' }), { status: 200 });
+    throw Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
+  };
+  try {
+    const r = await new Promise(resolve => {
+      const res = { statusCode: 200, setHeader() {}, end: body => resolve({ status: res.statusCode, body: JSON.parse(body) }) };
+      handler({ method: 'GET', url: '/api/redgifs?query=amateur' }, res);
+    });
+    assert.equal(r.status, 504);
+    assert.match(r.body.error, /trop de temps/);
+  } finally {
+    globalThis.fetch = prev;
+  }
+});
+
+test('the app says why RedGIFs came as its own page, and when a creator does not exist', async () => {
+  const { state } = await import('../public/js/state.js');
+  const { searchSource } = await import('../public/js/api.js');
+  const prev = globalThis.fetch;
+  state.settings.mode = 'porn';
+  state.settings.rgRelay = 'https://relay.example';
+  const input = { q: '@nobody', page: 1, sort: 'relevance', media: 'all', dur: 'any', hd: 'any', cursor: '', not: [] };
+  try {
+    globalThis.fetch = async () => new Response(JSON.stringify({ error: "Ce créateur n'existe pas sur RedGIFs." }), { status: 404 });
+    await assert.rejects(searchSource('redgifs', input), e => e.kind === 'nouser' && /Aucun créateur « @nobody »/.test(e.message));
+    globalThis.fetch = async () => new Response('An error occurred with your deployment\n\nFUNCTION_INVOCATION_TIMEOUT', { status: 504 });
+    const slow = await searchSource('redgifs', { ...input, q: 'amateur' });
+    assert.equal(slow.embed, true, "RedGIFs' own page meanwhile");
+    assert.equal(slow.relayError, 'RedGIFs a mis trop de temps à répondre');
+    globalThis.fetch = async () => new Response(JSON.stringify({ error: 'Recherche vide.' }), { status: 400 });
+    assert.match((await searchSource('redgifs', input)).relayError, /mets à jour le relais/, 'a relay from before 2.8');
+  } finally {
+    globalThis.fetch = prev;
+    state.settings.rgRelay = '';
+  }
 });

@@ -9,6 +9,8 @@
 //
 // RedGIFs' temporary tokens are tied to the address and User-Agent that asked for them, so the
 // token is fetched and used from here, with the same User-Agent, and renewed when refused.
+// RedGIFs can take 20 s and more for broad words ("amateur"): the search may take 45 s (version 3,
+// vercel.json allows the function 60 s); past that, a clear JSON error instead of Vercel's own page.
 
 const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1';
 const HEADERS = { 'User-Agent': UA, Accept: 'application/json', Origin: 'https://www.redgifs.com', Referer: 'https://www.redgifs.com/' };
@@ -18,9 +20,11 @@ const ORDERS = new Set(['top', 'top7', 'top28', 'latest', 'score', 'trending']);
 const KEEP = ['id', 'urls', 'tags', 'type', 'description', 'userName', 'views', 'likes', 'width', 'height', 'createDate', 'duration', 'hasAudio', 'niches'];
 
 let token = null;
+const TOKEN_TIMEOUT_MS = 10000;
+const SEARCH_TIMEOUT_MS = 45000;
 
 async function newToken() {
-  const r = await fetch('https://api.redgifs.com/v2/auth/temporary', { headers: HEADERS });
+  const r = await fetch('https://api.redgifs.com/v2/auth/temporary', { headers: HEADERS, signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS) });
   if (!r.ok) {
     const e = new Error(r.status === 429 ? 'RedGIFs limite aussi ce relais pour le moment (429).' : `Jeton RedGIFs refusé (${r.status}).`);
     e.status = r.status;
@@ -50,7 +54,7 @@ module.exports = async function handler(req, res) {
     const v = input.get(k);
     if (v && v.length <= 200) params.set(k, v);
   }
-  if (input.get('ping') === '1') return send(res, 200, { ok: true, relay: 'searchx-redgifs', version: 2 });
+  if (input.get('ping') === '1') return send(res, 200, { ok: true, relay: 'searchx-redgifs', version: 3 });
   // A creator's own posts (SearchX 2.8: followed creators).
   const user = String(input.get('user') || '').toLowerCase();
   if (user && !/^[\w.-]{2,40}$/.test(user)) return send(res, 400, { error: 'Créateur invalide.' });
@@ -66,7 +70,7 @@ module.exports = async function handler(req, res) {
   try {
     for (let attempt = 0; attempt < 3; attempt++) {
       const t = attempt === 0 && token ? token : await newToken();
-      const r = await fetch(url, { headers: { ...HEADERS, Authorization: `Bearer ${t}` } });
+      const r = await fetch(url, { headers: { ...HEADERS, Authorization: `Bearer ${t}` }, signal: AbortSignal.timeout(SEARCH_TIMEOUT_MS) });
       if (r.status === 401) { token = null; continue; } // token from another address, or expired
       if (user && r.status === 404) return send(res, 404, { error: "Ce créateur n'existe pas sur RedGIFs." });
       if (!r.ok) return send(res, r.status, { error: `RedGIFs a répondu ${r.status}.` });
@@ -76,6 +80,7 @@ module.exports = async function handler(req, res) {
     }
     return send(res, 502, { error: 'RedGIFs refuse les jetons de ce relais.' });
   } catch (e) {
+    if (e?.name === 'TimeoutError' || e?.name === 'AbortError') return send(res, 504, { error: 'RedGIFs a mis trop de temps à répondre.' });
     return send(res, e.status === 429 ? 429 : 502, { error: e.message || String(e) });
   }
 };

@@ -6,7 +6,7 @@
 
 import { state, notify, emptySearch, toast, persist } from './state.js';
 import { SOURCES, SOURCE_ORDER, modeOf, modeSources } from './config.js';
-import { searchSource, REFUSED_MESSAGE } from './api.js';
+import { searchSource, REFUSED_MESSAGE, RELAY_TIMEOUT_MS } from './api.js';
 import { isQueryAllowed } from './shared/safety.js';
 import { save } from './lib/storage.js';
 import { fitsMode, translateQuery, keywords, matchesKeywords, KEYWORD_FILTERED, isHentaiQuery, forMode } from './modes.js';
@@ -163,7 +163,9 @@ async function fetchOne(g, src, page, fresh = false) {
   if (!per) return;
   const ctrl = new AbortController();
   controllers.add(ctrl);
-  const timer = setTimeout(() => ctrl.abort('timeout'), SOURCE_TIMEOUT_MS);
+  // RedGIFs through the relay may take long for broad words: longer than the relay waits.
+  const limit = src === 'redgifs' ? RELAY_TIMEOUT_MS + 5000 : SOURCE_TIMEOUT_MS;
+  const timer = setTimeout(() => ctrl.abort('timeout'), limit);
   per.state = 'loading';
   notify();
   try {
@@ -195,9 +197,9 @@ async function fetchOne(g, src, page, fresh = false) {
     if (g !== generation || state.search !== S) return;
     const timedOut = ctrl.signal.aborted && ctrl.signal.reason === 'timeout';
     if (ctrl.signal.aborted && !timedOut) return; // cancelled by a newer search
-    const msg = timedOut ? `${SOURCES[src].name} n'a pas répondu en 35 secondes.` : (e?.message || 'Erreur inconnue.');
+    const msg = timedOut ? `${SOURCES[src].name} n'a pas répondu en ${Math.round(limit / 1000)} secondes.` : (e?.message || 'Erreur inconnue.');
     per.more = false;
-    if (page === 1) { per.state = 'error'; per.error = msg; per.debug = e?.debug || ''; per.phone = e?.phone || ''; per.hint = e?.relayHint ? 'relay' : ''; }
+    if (page === 1) { per.state = 'error'; per.error = msg; per.kind = e?.kind || ''; per.debug = e?.debug || ''; per.phone = e?.phone || ''; per.hint = e?.relayHint ? 'relay' : ''; }
     else per.state = 'done';
   } finally {
     clearTimeout(timer);

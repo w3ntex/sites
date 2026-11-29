@@ -1,6 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "functions": {
-    "api/redgifs.js": { "maxDuration": 15 }
+    "api/redgifs.js": { "maxDuration": 60 }
   }
 }

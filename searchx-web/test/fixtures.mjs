@@ -343,6 +343,8 @@ export function mockFetch(base = '', { failSources = [] } = {}) {
         if (creator[1] === 'nobody' || creator[1].startsWith('xonly')) return json({ error: { code: 'UserNotFound', message: 'User not found' } }, 404);
         const data = redgifsJSON(40, base, page, '');
         for (const g of data.gifs) g.userName = creator[1];
+        // "hentaionly…": a creator who only posts drawn content.
+        if (creator[1].startsWith('hentaionly')) for (const g of data.gifs) g.tags = [...g.tags, 'Hentai'];
         return json(data);
       }
       // The search words must be sent as `query` (RedGIFs ignores `search_text`).

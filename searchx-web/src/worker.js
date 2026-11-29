@@ -38,7 +38,7 @@ import { handleAlive } from './alive.js';
 // online backups, notifications.
 export { SpotifyHandoff, Mailbox, Vault, Push };
 
-export const VERSION = '2.8.1';
+export const VERSION = '2.8.2';
 
 const SOURCES = { xvideos, xhamster, redtube, eporner, rule34, redgifs, reddit, x, hstream, r34video, danbooru, yandere };
 // Drawn content and unverified posts (X) get the strict minor-safety rules (see safety.js).

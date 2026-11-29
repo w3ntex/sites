@@ -17,6 +17,12 @@ The app then calls the relay straight from the phone, and the Worker is only a f
 
 ## Features
 
+**v2.8.2 (RedGIFs creators, a slow RedGIFs):**
+* A creator RedGIFs doesn't know ("@hentailand") is said plainly: "Aucun créateur @… sur RedGIFs", with "Chercher « … » comme mot-clé", instead of RedGIFs' own 404 page.
+* A creator whose posts are all drawn, searched in porn mode: "Ses posts sont du hentai", with a button that opens them in hentai mode.
+* When the relay fails, the RedGIFs tab says why ("RedGIFs a mis trop de temps à répondre"…) above RedGIFs' own page.
+* RedGIFs can take 20 s and more for broad words ("amateur"). The app now waits 45 s for the relay. **Relay version 3** (`api/redgifs.js`, `vercel.json`): the function may run 60 s instead of 15, and a search past 45 s gets a clear JSON error instead of Vercel's own timeout page. Vercel deploys it from `main`.
+
 **v2.8.1:** "@name" opens the site where the account exists.
 * With the RedGIFs relay, RedGIFs comes first when the creator is there; an account that only exists on X opens on X. Without the relay, X stays first (RedGIFs could only show its own page).
 * A followed RedGIFs creator always opens on RedGIFs. X suggestions, followed X accounts and "Voir le compte @…" always open X.
