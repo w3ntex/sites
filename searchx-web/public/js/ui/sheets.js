@@ -7,8 +7,9 @@ import { state, closeSheet, openSheet, toast, notify, updateSettings } from '../
 import { SOURCES, SOURCE_ORDER, MEDIA_OPTIONS, DUR_OPTIONS, HD_OPTIONS, SORT_OPTIONS, LAYOUTS, siteSearchUrl, modeOf, modeSources, xAppUrl } from '../config.js';
 import {
   setFilters, resetFilters, toggleCreator, clearCreators, showOnlyCreator, retrySource, runSearch, disableSources,
-  isFollowing, toggleFollow, setHideSeen
+  isFollowing, toggleFollow, setHideSeen, findFullVideo, fullVideoSites
 } from '../search.js';
+import { credits, creditSearch, ROLE_LABEL, fullVideoQuery, lensUrl } from '../find.js';
 import { toggleFavorite, isFavorite, addToPlaylist, addManyToPlaylist, createPlaylist, playlistsOf } from '../library.js';
 import { downloadUrl } from '../api.js';
 import { haptic } from '../lib/haptics.js';
@@ -100,6 +101,15 @@ function ItemActionsSheet({ item }) {
   const creator = item.by?.[0] ? String(item.by[0]) : (xUser ? `@${xUser}` : '');
   const kept = isOffline(item.id);
   const job = state.jobs[item.id];
+  // 2.8.3: the credited names (a search of their own on every site), the full video, Google Lens.
+  const cs = credits(item);
+  const named = cs.filter(c => c.role === cs[0].role).map(c => c.name).slice(0, 3);
+  const moreWith = cs.map(c => ({ c, s: creditSearch(c, item) }))
+    .filter(x => x.s && !(item.src === 'redgifs' && x.c.role === 'creator')).slice(0, 3);
+  const full = Boolean(fullVideoQuery(item)) && fullVideoSites().length > 0;
+  const lens = lensUrl(item);
+  // "Seulement …" filters the search: only for a result of the search on screen.
+  const inSearch = Boolean(state.search.per[item.src]?.items?.some(i => i.id === item.id));
   const share = async () => {
     try {
       if (navigator.share) await navigator.share({ url: item.url });
@@ -117,7 +127,7 @@ function ItemActionsSheet({ item }) {
       <div class="action-thumb"><${Thumb} src=${item.thumb} fallback=${item.thumb2} /></div>
       <div class="action-title">
         <strong>${item.title}</strong>
-        <span>${SOURCES[item.src]?.name || item.src}${item.by?.[0] ? ` · ${item.by[0]}` : ''}</span>
+        <span>${SOURCES[item.src]?.name || item.src}${cs.length ? ` · ${ROLE_LABEL[cs[0].role] ? `${ROLE_LABEL[cs[0].role]} ` : ''}${named.join(', ')}` : ''}</span>
       </div>
     </div>
     <div class="actions">
@@ -130,6 +140,15 @@ function ItemActionsSheet({ item }) {
       ${related && html`<button type="button" class="action" onClick=${() => go(() => runSearch(related, { tab: item.src }), close)}>
         <${Icon} name="wand" /><span>Plus comme ça</span>
       </button>`}
+      ${moreWith.map(({ c, s }) => html`<button type="button" class="action" key=${`w-${c.name}`} onClick=${() => go(() => runSearch(s.q, { tab: s.tab }), close)}>
+        <${Icon} name=${c.role === 'star' ? 'star' : 'search'} /><span>${s.label}${s.tab ? '' : html` <small class="action-sub">tous les sites</small>`}</span>
+      </button>`)}
+      ${full && html`<button type="button" class="action" onClick=${() => go(() => findFullVideo(item), close)}>
+        <${Icon} name="film" /><span>Trouver la vidéo complète</span>
+      </button>`}
+      ${lens && html`<a class="action" href=${lens} target="_blank" rel="noopener noreferrer" onClick=${() => close()}>
+        <${Icon} name="lens" /><span>Recherche par image <small class="action-sub">Google Lens</small></span>
+      </a>`}
       ${xUser ? html`<button type="button" class="action" onClick=${() => go(() => runSearch(`@${xUser}`, { tab: 'x' }), close)}>
           <${Icon} name="at" /><span>Voir le compte @${xUser}</span>
         </button>
@@ -139,7 +158,7 @@ function ItemActionsSheet({ item }) {
         <a class="action" href=${xAppUrl({ tweet: item.tweet })} onClick=${() => close()}>
           <${Icon} name="external" /><span>Ouvrir dans l'app X (ton compte)</span>
         </a>`
-      : (item.by || []).slice(0, 3).map(name => html`<button type="button" class="action" key=${name}
+      : (inSearch ? item.by || [] : []).slice(0, 3).map(name => html`<button type="button" class="action" key=${name}
         onClick=${() => { showOnlyCreator(name); state.viewer = null; state.tab = 'search'; close(); }}>
         <${Icon} name="user" /><span>Seulement ${name}</span>
       </button>`)}

@@ -4,7 +4,8 @@ import { cx, Spinner } from './common.js';
 import { state, notify, openSheet, toast, updateSettings } from '../state.js';
 import { SOURCES } from '../config.js';
 import { toggleFavorite, isFavorite, logHistory, addWatched } from '../library.js';
-import { showOnlyCreator, runSearch } from '../search.js';
+import { showOnlyCreator, runSearch, findFullVideo, fullVideoSites } from '../search.js';
+import { credits, creditSearch, ROLE_LABEL, ROLE_ICON, fullVideoQuery, lensUrl } from '../find.js';
 import { isOffline, offlineUrls } from '../lib/offline.js';
 import { usefulTags, relatedQuery } from '../related.js';
 import { nextEpisode } from '../series.js';
@@ -190,6 +191,48 @@ function searchFrom(q, src) {
   state.tab = 'search';
   notify();
   runSearch(q, { tab: src });
+}
+
+/** "Vidéo complète" (2.8.3): the long version of this clip on the video sites. */
+function fullFrom(item) {
+  haptic();
+  state.viewer = null;
+  notify();
+  findFullVideo(item);
+}
+
+/** Leaving for another page (Google Lens, the site): the video stops instead of playing behind it. */
+function pauseForLink() {
+  haptic();
+  try { if (player?.owner) player.el.pause(); } catch { /* ignore */ }
+}
+
+/** The result is one of the search's own (filtering the search by its creator then makes sense). */
+function inSearch(item) {
+  return Boolean(state.search.per[item.src]?.items?.some(i => i.id === item.id));
+}
+
+/**
+ * The names the site credits (2.8.3), by role: "Avec" the performers, "Chaîne", "Créateur"…
+ * A tap searches the name on every site (a performer, a channel), opens the creator (RedGIFs), or
+ * keeps only that name in the results (an uploader, an X account, as before).
+ */
+function Credits({ item }) {
+  const list = credits(item).slice(0, 3);
+  if (!list.length) return null;
+  const filterable = inSearch(item);
+  const chip = c => {
+    const s = creditSearch(c, item);
+    const body = html`<${Icon} name=${ROLE_ICON[c.role] || 'user'} size=${12} /><span>${c.name}</span>`;
+    if (s) return html`<button type="button" key=${c.name} class=${cx('chip small ghost', c.role === 'star' && 'star')} aria-label=${s.label}
+      onClick=${() => searchFrom(s.q, s.tab)}>${body}</button>`;
+    if (filterable) return html`<button type="button" key=${c.name} class="chip small ghost" aria-label=${`Seulement ${c.name}`}
+      onClick=${() => { haptic(); showOnlyCreator(c.name); state.tab = 'search'; closeViewer(); }}>${body}</button>`;
+    return html`<span key=${c.name} class="chip small ghost static">${body}</span>`;
+  };
+  return html`<div class="vcreators">${list.map((c, i) => html`
+    ${ROLE_LABEL[c.role] && (i === 0 || list[i - 1].role !== c.role) ? html`<span class="vcredit-label" key=${`l-${c.role}`}>${ROLE_LABEL[c.role]}</span>` : null}
+    ${chip(c)}`)}</div>`;
 }
 
 export function closeViewer() {
@@ -748,6 +791,8 @@ export function Viewer() {
   const dl = downloadUrl(item);
   const tags = usefulTags(item, 10);
   const related = relatedQuery(item);
+  const full = Boolean(fullVideoQuery(item)) && fullVideoSites().length > 0;
+  const lens = lensUrl(item);
   const meta = [
     src?.name,
     item.type === 'video' ? duration(item.dur) : item.type === 'gif' ? 'GIF' : 'Image',
@@ -793,9 +838,10 @@ export function Viewer() {
       <div class="vinfo">
         <h3>${item.title}</h3>
         <p>${meta}</p>
-        ${item.by?.length ? html`<div class="vcreators">${item.by.slice(0, 3).map(n => html`<button type="button" key=${n} class="chip small ghost"
-          onClick=${() => { haptic(); showOnlyCreator(n); state.tab = 'search'; closeViewer(); }}><${Icon} name="user" size=${12} /><span>${n}</span></button>`)}</div>` : null}
-        ${(tags.length || related) ? html`<div class="vtags">
+        <${Credits} item=${item} />
+        ${(tags.length || related || full || lens) ? html`<div class="vtags">
+          ${full && html`<button type="button" class="chip small vtag more" onClick=${() => fullFrom(item)}><${Icon} name="film" size=${12} /><span>Vidéo complète</span></button>`}
+          ${lens && html`<a class="chip small vtag more" href=${lens} target="_blank" rel="noopener noreferrer" onClick=${pauseForLink}><${Icon} name="lens" size=${12} /><span>Google Lens</span></a>`}
           ${related && html`<button type="button" class="chip small vtag more" onClick=${() => searchFrom(related, item.src)}><${Icon} name="wand" size=${12} /><span>Plus comme ça</span></button>`}
           ${tags.map(t => html`<button type="button" key=${t} class="chip small vtag" onClick=${() => searchFrom(t, item.src)}>#${t}</button>`)}
         </div>` : null}
@@ -806,7 +852,7 @@ export function Viewer() {
         <button type="button" class="vbtn" onClick=${() => { haptic(); openSheet('playlist', { item }); }}><${Icon} name="listPlus" size=${20} /><span>Playlist</span></button>
         <button type="button" class="vbtn" onClick=${share}><${Icon} name="share" size=${20} /><span>Partager</span></button>
         ${dl ? html`<a class="vbtn" href=${dl} download onClick=${() => { haptic(); toast('Téléchargement…'); }}><${Icon} name="download" size=${20} /><span>Enregistrer</span></a>`
-          : html`<a class="vbtn" href=${item.url} target="_blank" rel="noopener noreferrer" onClick=${() => haptic()}><${Icon} name="external" size=${20} /><span>Site</span></a>`}
+          : html`<a class="vbtn" href=${item.url} target="_blank" rel="noopener noreferrer" onClick=${pauseForLink}><${Icon} name="external" size=${20} /><span>Site</span></a>`}
         <button type="button" class="vbtn" disabled=${idx >= items.length - 1} aria-label="Suivant" onClick=${() => go(1)}><${Icon} name="chevronDown" size=${22} /></button>
       </div>
     </footer>

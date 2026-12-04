@@ -27,6 +27,16 @@ export async function search({ q, page, sort, dur, hd }) {
   throw unexpectedPage(last);
 }
 
+/** What the page a name links to says it is (2.8.3): performer, channel, creator or uploader. */
+export function xvRole(href) {
+  const p = String(href || '').toLowerCase().replace(/^https?:\/\/[^/]+/, '');
+  if (/^\/(?:pornstars?|pornstar-channels|model-channels|models?)\//.test(p)) return 'star';
+  if (/^\/(?:channels|studios?)\//.test(p)) return 'channel';
+  if (/^\/(?:amateur-channels|amateurs?|creators?)\//.test(p)) return 'creator';
+  if (/^\/(?:profiles|users?)\//.test(p)) return 'uploader';
+  return '';
+}
+
 /** Finds every `<div … id="video_123" …>` block, whatever the attribute order. */
 export function parseXVideos(html) {
   const text = String(html);
@@ -51,7 +61,10 @@ export function parseXVideos(html) {
     const hdMark = first(/video-hd-mark">([^<]+)</i, chunk);
     const viewsText = first(/([\d.,]+\s*[kKmMbB]?)\s*<span class="sprfluous">\s*Views/i, chunk) ||
       first(/<span class="views?">\s*([\d.,]+\s*[kKmMbB]?)/i, chunk);
-    const creator = first(/<span class="name">([^<]+)<\/span>/i, chunk);
+    // The name under the thumbnail links to its page: a performer, a channel or the uploader's profile.
+    const credit = /<a\b[^>]*href="([^"]*)"[^>]*>\s*<span class="name">([^<]+)<\/span>/i.exec(chunk);
+    const creator = credit ? credit[2] : first(/<span class="name">([^<]+)<\/span>/i, chunk);
+    const role = credit ? xvRole(credit[1]) : '';
 
     items.push({
       id: `xvideos:${id}`,
@@ -69,7 +82,8 @@ export function parseXVideos(html) {
       h: resolutionFromLabel(hdMark),
       date: null,
       tags: [],
-      by: creator ? [decodeEntities(creator).trim()] : []
+      by: creator ? [decodeEntities(creator).trim()] : [],
+      ...(creator && role ? { byRole: role } : {})
     });
   }
   return items;

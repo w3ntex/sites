@@ -245,6 +245,8 @@ export function parseDanbooru(posts) {
     const tags = String(p.tag_string || '').split(/\s+/).filter(Boolean);
     const chars = String(p.tag_string_character || '').split(/\s+/).filter(Boolean).map(t => t.replace(/_/g, ' '));
     const artists = String(p.tag_string_artist || '').split(/\s+/).filter(Boolean).map(t => t.replace(/_/g, ' '));
+    // The series / game the post is from ("Trouver la vidéo complète" searches it in hentai mode).
+    const works = String(p.tag_string_copyright || '').split(/\s+/).filter(t => t && t !== 'original').map(t => t.replace(/_/g, ' '));
     out.push({
       id: `danbooru:${p.id}`,
       src: 'danbooru',
@@ -264,7 +266,8 @@ export function parseDanbooru(posts) {
       w: num(p.image_width),
       date: Number.isFinite(Date.parse(p.created_at)) ? Math.round(Date.parse(p.created_at) / 1000) : null,
       tags,
-      by: artists
+      by: artists,
+      ...(works.length ? { works: works.slice(0, 3) } : {})
     });
   }
   return out;

@@ -13,6 +13,7 @@ import { fitsMode, translateQuery, keywords, matchesKeywords, KEYWORD_FILTERED, 
 import { splitExclusions, exclusionWords, isExcluded, maskTester, seenIds, creatorKey, setContentRefresh } from './content.js';
 import { followsOf, feedSources, followKey, followQuery, markSeen, saveSeen, countNew, mergeFeed, touchFollow, isFollowed } from './follows.js';
 import { sameSeries } from './series.js';
+import { fullVideoQuery, lensUrl } from './find.js';
 
 export { creatorKey };
 
@@ -26,10 +27,13 @@ export function activeSources(f = state.filters) {
     .filter(s => f.sources.includes(s) && (f.media === 'all' || SOURCES[s].types.includes(f.media)));
 }
 
-/** The tabs on screen: the enabled sites, or the sites with subscriptions in the feed. */
+/**
+ * The tabs on screen: the enabled sites, or the search's own sites (the sites with subscriptions in
+ * the feed, the video sites of "Trouver la vidéo complète").
+ */
 export function tabSources() {
   const S = state.search;
-  return S.feed ? (S.sources || []) : activeSources();
+  return S.sources || (S.feed ? [] : activeSources());
 }
 
 function abortAll() {
@@ -112,7 +116,11 @@ export function goHome() {
   requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'smooth' }));
 }
 
-function start(q, { fresh = false, tab = null, keepTab = false } = {}) {
+/**
+ * sources: search these sites instead of the enabled ones (the user's choices are left as they are).
+ * find: what the search is for ("Trouver la vidéo complète": { kind: 'full', title, thumb, src }).
+ */
+function start(q, { fresh = false, tab = null, keepTab = false, sources: only = null, find = null } = {}) {
   abortAll();
   const g = ++generation;
   const previousTab = state.search.tab;
@@ -133,7 +141,8 @@ function start(q, { fresh = false, tab = null, keepTab = false } = {}) {
   S.words = AT_NAME.test(text) ? [] : keywords(S.sent);
   S.seen = seenIds();
   S.loading = true;
-  const sources = activeSources();
+  const sources = only ? only.filter(src => modeSources(S.mode).includes(src)) : activeSources();
+  if (only) { S.sources = sources; S.find = find; }
   for (const src of sources) S.per[src] = newPer();
   if (tab && sources.includes(tab)) { S.tab = tab; S.tabChosen = true; }
   else if (keepTab && sources.includes(previousTab)) { S.tab = previousTab; S.tabChosen = true; }
@@ -292,7 +301,7 @@ export async function refresh() {
   if (S.feed) runFeed({ tab: S.tab, fresh: true });
   else {
     const creators = S.selectedCreators;
-    start(S.query, { fresh: true, keepTab: true });
+    start(S.query, { fresh: true, keepTab: true, sources: S.sources, find: S.find });
     state.search.selectedCreators = creators;
   }
   await new Promise(resolve => {
@@ -321,10 +330,11 @@ export function setFilters(patch) {
   if (S.feed) { recompute(); notify(); return; }
 
   // A different media type changes what every source must be asked → new search.
-  if (old.media !== next.media) { start(S.query, { keepTab: true }); return; }
+  if (old.media !== next.media) { start(S.query, { keepTab: true, sources: S.sources, find: S.find }); return; }
   for (const p of Object.values(S.per)) { p.lean = 0; p.autoStop = false; }
 
-  const after = activeSources(next);
+  // A search on its own sites (vidéo complète) keeps them; the others follow the enabled sites.
+  const after = S.sources || activeSources(next);
   for (const src of after) {
     if (!S.per[src]) {
       S.per[src] = newPer();
@@ -738,7 +748,7 @@ export function snapshotSearch(S = state.search) {
   }
   return {
     query: S.query, text: S.text, mode: S.mode, sent: S.sent, words: S.words, minus: S.minus, tab: S.tab, tabChosen: S.tabChosen,
-    feed: S.feed, sources: S.sources, xKind: S.xKind, selectedCreators: S.selectedCreators, per
+    feed: S.feed, sources: S.sources, find: S.find || null, xKind: S.xKind, selectedCreators: S.selectedCreators, per
   };
 }
 
@@ -765,6 +775,38 @@ export function restoreSearch(saved) {
     }
   }
   notify();
+  return true;
+}
+
+// ---- the full video of a clip (2.8.3) -------------------------------------------------------------
+
+/** The sites with full-length videos, per mode. xVideos only when it is on (it often refuses). */
+const FULL_SITES = { porn: ['eporner', 'xhamster', 'redtube', 'xvideos'], hentai: ['hstream', 'r34video'] };
+const FULL_OPTIONAL = new Set(['xvideos']);
+
+export function fullVideoSites(m = mode()) {
+  return (FULL_SITES[m] || []).filter(s => modeSources(m).includes(s) && (!FULL_OPTIONAL.has(s) || state.filters.sources.includes(s)));
+}
+
+/**
+ * "Trouver la vidéo complète": the long version of a clip, searched on the video sites with the
+ * credited names, the title's telling words or the tags. A "GIFs"/"Images" filter or "< 10 min"
+ * would hide every full video: those two are set back. Returns false when the post says too little.
+ */
+export function findFullVideo(item) {
+  const q = fullVideoQuery(item);
+  const sites = fullVideoSites();
+  if (!q || !sites.length) return false;
+  const f = state.filters;
+  if (!['all', 'video'].includes(f.media) || f.dur === 'short') {
+    state.filters = { ...f, media: ['all', 'video'].includes(f.media) ? f.media : 'all', dur: f.dur === 'short' ? 'any' : f.dur };
+    save('filters', state.filters);
+  }
+  state.tab = 'search';
+  start(q, {
+    sources: sites,
+    find: { kind: 'full', title: String(item.title || ''), thumb: item.thumb || '', src: item.src, id: item.id, lens: lensUrl(item) }
+  });
   return true;
 }
 

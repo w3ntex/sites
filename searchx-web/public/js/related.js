@@ -1,7 +1,7 @@
 // "Plus comme ça" (2.8): searches the most telling tags of a result on the same site, and the tags shown
 // in the viewer (a tap searches one). Generic and technical tags say nothing about the content: skipped.
 
-const GENERIC = new Set([
+export const GENERIC = new Set([
   'hentai', 'porn', 'porno', 'nsfw', 'sex', 'sexy', 'hot', 'cute', 'beautiful', 'amazing', 'best', 'nude', 'naked', 'adult', 'xxx',
   'hd', '4k', 'fhd', 'uhd', '1080p', '720p', '60fps', '48fps', 'video', 'videos', 'gif', 'gifs', 'webm', 'mp4', 'animated', 'animation',
   'sound', 'audio', 'has audio', 'loop', 'clip', 'clips', 'short', 'sample', 'compilation', 'image', 'images', 'photo', 'pic',

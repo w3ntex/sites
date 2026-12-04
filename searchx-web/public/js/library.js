@@ -14,7 +14,8 @@ export function slim(it) {
     id: it.id, src: it.src, title: it.title, dur: it.dur ?? null, thumb: it.thumb, thumb2: it.thumb2 || null,
     url: it.url, type: it.type, media: it.media || null, full: it.full || null, embed: it.embed || null,
     h: it.h ?? null, views: it.views ?? null, likes: it.likes ?? null, rating: it.rating ?? null,
-    by: (it.by || []).slice(0, 4), tags: (it.tags || []).slice(0, 12),
+    by: (it.by || []).slice(0, 4), byRole: it.byRole || undefined, works: it.works?.length ? it.works.slice(0, 3) : undefined,
+    tags: (it.tags || []).slice(0, 12),
     mode: itemMode(it), user: it.user || undefined, tweet: it.tweet || undefined,
     preview: it.preview || undefined, date: it.date ?? undefined
   };

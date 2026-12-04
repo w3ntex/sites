@@ -17,6 +17,12 @@ The app then calls the relay straight from the phone, and the Worker is only a f
 
 ## Features
 
+**v2.8.3 (who is in it, the full video, Google Lens):**
+* **Credited names**: the viewer shows the names the sites themselves give, with their role: "Avec" for performers (RedTube's pornstars, an xHamster / xVideos pornstar page), "Chaîne" (a studio channel), "Créateur" (a RedGIFs or xHamster creator), "Mis en ligne par", "Artiste" (Danbooru). A performer or a channel is a tap away from **« Plus avec … » / « Plus de … »**, a search of that name on every site; a RedGIFs creator opens "Tout de …". Uploaders still filter the results ("Seulement …"), only on the search they come from. The parsers now keep `byRole` (xHamster from the credit's type or page, xVideos from the page the name links to) and Danbooru keeps the series (`works`).
+* **« Trouver la vidéo complète »** (viewer chip and the "…" menu, for videos and GIFs): the long version of a clip, searched on the video sites only (Eporner, xHamster, RedTube, and xVideos when it is on; Hstream and Rule34Video in hentai mode), each in its own tab, without changing the enabled sites. The words come from the credited performers, then the telling words of the title (links, @accounts, emojis, calls to action and site names removed, `#RileyReid` split), then the tags. A header shows the clip, what was searched where, and Google Lens when the words are not enough. A "GIFs"/"Images" type or "< 10 min" would hide every full video: those are set back.
+* **Google Lens** (viewer chip, "…" menu, full-video header): a reverse image search by Google on the post's picture (the image itself, or a video's poster); only public `https` pictures. SearchX itself never analyses faces or tries to recognise anyone: the names shown are only those the sites credit.
+* The video pauses when Google Lens or the site opens.
+
 **v2.8.2 (RedGIFs creators, a slow RedGIFs):**
 * A creator RedGIFs doesn't know ("@hentailand") is said plainly: "Aucun créateur @… sur RedGIFs", with "Chercher « … » comme mot-clé", instead of RedGIFs' own 404 page.
 * A creator whose posts are all drawn, searched in porn mode: "Ses posts sont du hentai", with a button that opens them in hentai mode.

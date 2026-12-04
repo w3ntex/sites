@@ -30,7 +30,7 @@ import { enableSource } from '../search.js';
 /** Porn mode with few results: offer precise video sites as extra tabs (never mixed). */
 function MoreResults() {
   const S = state.search;
-  if (modeOf(state.settings) !== 'porn' || !S.query || S.feed || S.loading || /^@/.test(S.query)) return null;
+  if (modeOf(state.settings) !== 'porn' || !S.query || S.feed || S.sources || S.loading || /^@/.test(S.query)) return null;
   const total = activeSources().reduce((n, s) => n + (S.per[s]?.embed ? 80 : (S.per[s]?.items.length || 0)), 0);
   const offer = MORE_RESULTS_SOURCES.filter(s => !state.filters.sources.includes(s));
   if (total >= 60 || !offer.length) return null;
@@ -243,6 +243,28 @@ function FeedHeader({ src }) {
   </div>`;
 }
 
+/**
+ * "Trouver la vidéo complète" (2.8.3): the clip it is for, what was searched where, and Google Lens
+ * (a search with the picture itself) when the words are not enough.
+ */
+function FindHeader() {
+  const S = state.search;
+  const f = S.find;
+  const sites = (S.sources || []).map(s => SOURCES[s]?.name).filter(Boolean);
+  return html`<div class="find-head">
+    <div class="find-clip">
+      ${f.thumb ? html`<div class="find-thumb"><${Thumb} src=${f.thumb} /></div>` : null}
+      <div class="find-text">
+        <strong><${Icon} name="film" size=${14} /> Vidéo complète de :</strong>
+        <span>${f.title || SOURCES[f.src]?.name || ''}</span>
+      </div>
+    </div>
+    <p class="find-note">Cherchée sur ${sites.join(', ')} avec « ${S.query} » (noms crédités, titre, tags). Compare les miniatures ; change les mots dans la barre de recherche si besoin.</p>
+    ${f.lens ? html`<a class="chip small find-lens" href=${f.lens} target="_blank" rel="noopener noreferrer" onClick=${() => haptic()}>
+      <${Icon} name="lens" size=${13} /> Pas trouvée ? Chercher l'image avec Google Lens</a>` : null}
+  </div>`;
+}
+
 /** "@name" on the RedGIFs tab: that creator, and a button to follow it (2.8). */
 function RedgifsProfile({ user }) {
   const followed = isFollowed('redgifs', user);
@@ -389,6 +411,7 @@ function Results() {
   const account = isX && /^@\w{1,15}$/.test(S.text || S.query);
   const rgUser = !S.feed && src === 'redgifs' ? (/^@([\w.-]{2,40})$/.exec(S.text || '') || [])[1] : null;
   const head = S.feed ? html`<${FeedHeader} src=${src} />`
+    : S.find?.kind === 'full' ? html`<${FindHeader} />`
     : isX ? (account ? html`<${XProfile} profile=${per.profile} query=${S.text || S.query} />` : html`<${XHint} />`)
       : rgUser && per.state !== 'error' ? html`<${RedgifsProfile} user=${rgUser} />` : null;
   // "@name" RedGIFs does not know (2.8.2): said plainly, with what can be done instead.

@@ -26,7 +26,8 @@ export function emptySearch() {
     tab: null,          // the site shown (results are never mixed)
     tabChosen: false,   // the user picked the tab (no automatic switching any more)
     feed: false,        // the subscriptions feed instead of a search
-    sources: null,      // feed: the sites with subscriptions
+    sources: null,      // the search's own sites: the feed's, or the video sites of "vidéo complète"
+    find: null,         // "Trouver la vidéo complète": { kind: 'full', title, thumb, src, id } of the clip
     seen: null,         // ids already opened when the search started ("Masquer les déjà vus")
     shown: null,        // what the current tab hides: { excluded, masked, seen }
     results: [],

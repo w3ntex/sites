@@ -61,6 +61,21 @@ export function initialsJSON(html) {
   return s;
 }
 
+/**
+ * What the name shown on an xHamster video is (2.8.3): a performer ("star"), a studio channel, a
+ * creator account or the uploader — from its type, else the page it links to. '' when it does not say.
+ */
+export function xhRole(key, obj) {
+  const type = String(obj?.type || '').toLowerCase();
+  const path = String(obj?.link || obj?.url || obj?.pageURL || '').toLowerCase().replace(/^https?:\/\/[^/]+/, '');
+  const is = words => words.some(w => type === w || type === `${w}s` || path.startsWith(`/${w}s/`) || path.startsWith(`/${w}/`));
+  if (is(['pornstar', 'model'])) return 'star';
+  if (is(['channel', 'studio'])) return 'channel';
+  if (is(['creator'])) return 'creator';
+  if (is(['user', 'uploader'])) return 'uploader';
+  return key === 'channel' ? 'channel' : key === 'landing' ? '' : 'uploader';
+}
+
 /** Walks arbitrary JSON looking for video thumb objects (have pageURL + thumbURL/imageURL). */
 export function extractXHamster(root) {
   const seen = new Set();
@@ -77,11 +92,15 @@ export function extractXHamster(root) {
       seen.add(page);
       const id = node.id != null ? String(node.id) : page.split('/').pop();
       let creator = null;
+      let role = '';
       for (const key of ['landing', 'uploader', 'author', 'user', 'channel']) {
         const n = node[key]?.name;
-        if (typeof n === 'string' && n.trim()) { creator = n.trim(); break; }
+        if (typeof n === 'string' && n.trim()) { creator = n.trim(); role = xhRole(key, node[key]); break; }
       }
-      creator = creator || node.uploaderName || node.channelName || null;
+      if (!creator && (node.uploaderName || node.channelName)) {
+        creator = node.uploaderName || node.channelName;
+        role = node.uploaderName ? 'uploader' : 'channel';
+      }
       const ratingRaw = node.rating && typeof node.rating === 'object' ? num(node.rating.value) : null;
       out.push({
         id: `xhamster:${id}`,
@@ -99,7 +118,8 @@ export function extractXHamster(root) {
         h: node.isUHD ? 2160 : (node.isHD ? 720 : null),
         date: typeof node.created === 'number' ? node.created : null,
         tags: [],
-        by: creator ? [decodeEntities(creator)] : []
+        by: creator ? [decodeEntities(creator)] : [],
+        ...(creator && role ? { byRole: role } : {})
       });
       return;
     }

@@ -94,6 +94,8 @@ const P = {
   alert: '<path d="M12 3 2.5 20h19z"/><path d="M12 10v4M12 17h.01"/>',
   cloud: '<path d="M7 19h10a4.5 4.5 0 0 0 1-8.9A6 6 0 0 0 6.6 9 5 5 0 0 0 7 19z"/><path d="M12 15.5v-5M9.7 12.6 12 10.3l2.3 2.3"/>',
   nextEp: '<path d="M5 6v12l9-6z"/><path d="M18 6v12"/>',
+  star: '<path d="m12 3.2 2.7 5.5 6 .9-4.35 4.25 1.03 6L12 17l-5.38 2.85 1.03-6L3.3 9.6l6-.9z"/>',
+  lens: '<path d="M4 9V6.5A2.5 2.5 0 0 1 6.5 4H9M15 4h2.5A2.5 2.5 0 0 1 20 6.5V9M20 15v2.5a2.5 2.5 0 0 1-2.5 2.5H15M9 20H6.5A2.5 2.5 0 0 1 4 17.5V15"/><circle cx="12" cy="12" r="3.2"/>',
   spotify: '<circle cx="12" cy="12" r="10" fill="currentColor" stroke="none"/><path d="M7 9.2c3.4-1 7.2-.7 10.2 1M7.6 12.3c2.8-.8 5.8-.5 8.3.9M8.2 15.2c2.2-.6 4.4-.4 6.4.7" stroke-width="1.7" style="stroke:var(--icon-cut,#000)"/>'
 };
 
