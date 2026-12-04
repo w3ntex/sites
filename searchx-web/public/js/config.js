@@ -1,6 +1,6 @@
 import { HENTAI_SUBREDDITS } from './shared/reddit.js';
 
-export const APP_VERSION = '2.8.3';
+export const APP_VERSION = '2.8.4';
 
 // ---- modes ---------------------------------------------------------------------------------------
 // Two separate apps in one: each mode has its own sources (shown one site at a time, never mixed)
@@ -152,6 +152,7 @@ export const DEFAULT_SETTINGS = {
   muteGifs: true,
   blur: true,           // hide content when the app goes to the background
   lockDelay: 0,
+  linkGrace: true,      // back from a link opened here (Google Lens, the site) within 5 min: no Face ID again
   pinHash: null,
   pinSalt: null,
   bioId: null,          // WebAuthn credential id (Face ID / Touch ID)

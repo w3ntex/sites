@@ -2,6 +2,7 @@ import { useState, useEffect } from '../vendor/preact-htm.mjs';
 import { load, save } from './lib/storage.js';
 import { DEFAULT_FILTERS, DEFAULT_SETTINGS, SOURCE_ORDER } from './config.js';
 import { splitRecents } from './modes.js';
+import { graceAtBoot } from './lib/grace.js';
 
 function loadFilters(key) {
   const saved = load(key, {}) || {};
@@ -91,7 +92,8 @@ export const state = {
   toast: null,         // { msg, id, action }
   playlistId: null,    // open playlist in the Favorites tab
   libSegment: 'favorites',
-  locked: Boolean(settings.pinHash || settings.bioId),
+  // Locked at start, unless iOS closed the app while the user was on a link opened from it (lib/grace.js).
+  locked: Boolean(settings.pinHash || settings.bioId) && !graceAtBoot(settings),
   hidden: false,
   update: false,
   decoy: false,        // the decoy code opened the empty profile
@@ -179,7 +181,7 @@ export function lockNow() {
 }
 
 // Security settings changed in the decoy profile only last until the next lock: the real ones stay saved.
-const SECURITY_KEYS = ['pinHash', 'pinSalt', 'bioId', 'decoyHash', 'decoySalt', 'facade', 'lockDelay', 'panic3', 'panicFlip', 'blur', 'push'];
+const SECURITY_KEYS = ['pinHash', 'pinSalt', 'bioId', 'decoyHash', 'decoySalt', 'facade', 'lockDelay', 'linkGrace', 'panic3', 'panicFlip', 'blur', 'push'];
 let realSecurity = null;
 
 function saveSettings() {

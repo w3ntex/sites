@@ -316,6 +316,9 @@ export function SettingsTab() {
         ${lockEnabled() && html`<${Row} icon="timer" iconColor="#8e4ec6" title="Verrouiller" chevron
           right=${(LOCK_DELAYS.find(d => d[0] === s.lockDelay) || LOCK_DELAYS[0])[1]}
           onClick=${() => openSheet('options', { title: 'Verrouiller', key: 'lock', options: LOCK_DELAYS, value: s.lockDelay, onPick: v => updateSettings({ lockDelay: v }) })} />`}
+        ${lockEnabled() && html`<${Row} icon="external" iconColor="#0090ff" title="Retour d'un lien sans déverrouiller"
+          subtitle="Google Lens, le site, l'app X : rien à refaire si tu reviens dans les 5 min"
+          right=${html`<${Switch} checked=${s.linkGrace !== false} onChange=${v => updateSettings({ linkGrace: v })} label="Retour d'un lien sans déverrouiller" />`} />`}
         <${Row} icon="eye" iconColor="#3e63dd" title="Masquer dans les apps récentes" subtitle="Écran noir dès que tu quittes l'app"
           right=${html`<${Switch} checked=${s.blur} onChange=${v => updateSettings({ blur: v })} label="Masquer" />`} />
         ${lockEnabled() && html`<${Row} icon="alert" iconColor="#e5484d" title="Geste panique" chevron

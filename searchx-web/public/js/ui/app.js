@@ -13,6 +13,7 @@ import { SheetHost } from './sheets.js';
 import { LockScreen } from './lock.js';
 import { CalcFace } from './calc.js';
 import { openViewer } from './viewer.js';
+import { isLeavingLink, noteLink, leftThroughLink, lockAfter, clearLinkGrace } from '../lib/grace.js';
 import { state, notify, useAppState, updateSettings, lockEnabled, lockNow, switchTab, exitDecoy } from '../state.js';
 import { haptic } from '../lib/haptics.js';
 import { authBusy } from '../lib/lock.js';
@@ -99,19 +100,26 @@ function watchCover() {
 }
 
 let hiddenAt = 0;
+// Left through a link tapped in the app (Google Lens, the site, the X app): the lock waits (lib/grace.js).
+let viaLink = false;
 
 function onLeave() {
   if (authBusy) return;
   if (state.settings.blur) setCover(true);
-  hiddenAt = Date.now();
+  if (!hiddenAt) {
+    hiddenAt = Date.now();
+    viaLink = leftThroughLink({ allowed: lockEnabled() && state.settings.linkGrace !== false && !state.locked && !state.decoy, now: hiddenAt });
+  }
   document.querySelectorAll('video').forEach(v => { try { v.pause(); } catch { /* ignore */ } });
   // Locking also leaves the decoy profile (2.8): the next code decides again.
-  if (lockEnabled() && !(state.settings.lockDelay > 0)) { state.locked = true; exitDecoy(); notify(); }
+  if (lockEnabled() && !(state.settings.lockDelay > 0) && !viaLink) { state.locked = true; exitDecoy(); notify(); }
 }
 
 function onReturn() {
-  if (lockEnabled() && hiddenAt && (Date.now() - hiddenAt) / 1000 >= (state.settings.lockDelay || 0)) { state.locked = true; exitDecoy(); }
+  if (lockEnabled() && hiddenAt && Date.now() - hiddenAt >= lockAfter({ lockDelay: state.settings.lockDelay, viaLink })) { state.locked = true; exitDecoy(); }
   hiddenAt = 0;
+  viaLink = false;
+  clearLinkGrace();
   edgeCover = false;
   setCover(false);
   notify();
@@ -128,6 +136,8 @@ function panic() {
 
 function installPrivacyHandlers() {
   startPanic(panic);
+  // A tap on a link that leaves the app is noted: coming back from it needs no Face ID for a while.
+  document.addEventListener('click', e => { if (isLeavingLink(e.target?.closest?.('a[href]'))) noteLink(); }, true);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') onLeave(); else onReturn();
   });

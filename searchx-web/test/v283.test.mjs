@@ -138,3 +138,49 @@ test('Google Lens: the picture itself, or a video\'s poster; nothing without a p
   assert.equal(lensUrl({ type: 'video', thumb: 'https://ei.rdtcdn.com/a b.jpg?x=1&y=2' }),
     'https://lens.google.com/uploadbyurl?url=https%3A%2F%2Fei.rdtcdn.com%2Fa%20b.jpg%3Fx%3D1%26y%3D2');
 });
+
+// ---- 2.8.4: back from a link opened in the app, no Face ID again ------------------------------------
+
+test('link grace: leaving through a link just tapped lets the app come back unlocked for 5 minutes', async () => {
+  const store = new Map();
+  const prev = globalThis.localStorage;
+  globalThis.localStorage = { getItem: k => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) };
+  try {
+    const G = await import('../public/js/lib/grace.js');
+    const here = { href: 'https://app.example/', origin: 'https://app.example' };
+    const a = (attrs) => ({ getAttribute: n => attrs[n] ?? null, hasAttribute: n => n in attrs });
+    assert.equal(G.isLeavingLink(a({ href: 'https://lens.google.com/uploadbyurl?url=x', target: '_blank' }), here), true);
+    assert.equal(G.isLeavingLink(a({ href: 'https://www.redtube.com/1' }), here), true, 'another site');
+    assert.equal(G.isLeavingLink(a({ href: 'twitter://user?screen_name=x' }), here), true, 'another app');
+    assert.equal(G.isLeavingLink(a({ href: '/js/app.js' }), here), false, 'stays in the app');
+    assert.equal(G.isLeavingLink(a({ href: 'https://cdn.example/v.mp4', download: '' }), here), false, 'a download stays');
+    assert.equal(G.isLeavingLink(null, here), false);
+
+    G.noteLink(1000);
+    assert.equal(G.leftThroughLink({ allowed: false, now: 2000 }), false, 'lock off, decoy profile or setting off');
+    assert.equal(G.leftThroughLink({ allowed: true, now: 6000 }), false, 'left long after the tap: a normal leave');
+    assert.equal(store.has('sx.linkGrace'), false);
+    assert.equal(G.leftThroughLink({ allowed: true, now: 2500 }), true);
+    assert.deepEqual(JSON.parse(store.get('sx.linkGrace')), { at: 2500 }, 'remembered in case iOS closes the app');
+
+    assert.equal(G.lockAfter({ lockDelay: 0 }), 0);
+    assert.equal(G.lockAfter({ lockDelay: 0, viaLink: true }), 5 * 60 * 1000);
+    assert.equal(G.lockAfter({ lockDelay: 900, viaLink: true }), 900 * 1000, 'a longer delay chosen stays');
+    G.clearLinkGrace();
+    assert.equal(store.has('sx.linkGrace'), false, 'forgotten once back');
+
+    const now = 10 * 60 * 1000;
+    const on = { pinHash: 'h', lockDelay: 0 };
+    store.set('sx.linkGrace', JSON.stringify({ at: now - 60 * 1000 }));
+    assert.equal(G.graceAtBoot(on, now), true, 'iOS restarted the app 1 min after the link: no unlock needed');
+    assert.equal(G.graceAtBoot(on, now), false, 'used once');
+    store.set('sx.linkGrace', JSON.stringify({ at: now - 6 * 60 * 1000 }));
+    assert.equal(G.graceAtBoot(on, now), false, 'after 5 minutes: locked');
+    store.set('sx.linkGrace', JSON.stringify({ at: now - 60 * 1000 }));
+    assert.equal(G.graceAtBoot({ ...on, linkGrace: false }, now), false, 'turned off in Réglages');
+    store.set('sx.linkGrace', JSON.stringify({ at: now + 60 * 1000 }));
+    assert.equal(G.graceAtBoot(on, now), false, 'a date in the future is not trusted');
+  } finally {
+    globalThis.localStorage = prev;
+  }
+});
